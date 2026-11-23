@@ -7,6 +7,10 @@
     {
       "pattern": "bunproxy.s0u7a.f5.si",
       "custom_domain": true
+    },
+    {
+      "pattern": "bunproxy.s0u7a.net",
+      "custom_domain": true
     }
   ]
 }
