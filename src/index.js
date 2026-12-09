@@ -53,12 +53,10 @@ var UrlManager = class {
       if (refUrl.pathname.includes(CONFIG.PATH_PROXY)) {
         const baseTarget = refUrl.searchParams.get(CONFIG.PARAM_TARGET) || refUrl.searchParams.get(CONFIG.PARAM_FALLBACK);
         if (baseTarget) {
-          console.log(`[Proxy] Recovering target via Referer: ${baseTarget}`);
           return this.mergeQueryParams(baseTarget, currentFullUrl, invalidTargetFragment);
         }
       }
     } catch (e) {
-      console.warn("[Proxy] Referer recovery failed", e);
     }
     return null;
   }
@@ -384,17 +382,77 @@ var CLIENT_SCRIPT = `
     console.log("[Proxy] Loaded");
 })();
 `;
+
+// --- Phase 0 safeguards (2026-12-09) ---
+// Rate limiting: native Rate Limiting binding when configured
+// (env.PROXY_RATE_LIMITER), with a per-isolate in-memory fallback.
+// The fallback is best-effort only: each isolate keeps its own counters.
+var RL_FALLBACK = new Map();
+function rlFallbackAllow(key, limit, windowMs) {
+  const now = Date.now();
+  const rec = RL_FALLBACK.get(key);
+  if (!rec || now - rec.start >= windowMs) {
+    RL_FALLBACK.set(key, { start: now, count: 1 });
+    if (RL_FALLBACK.size > 10000) RL_FALLBACK.clear();
+    return true;
+  }
+  rec.count += 1;
+  return rec.count <= limit;
+}
+async function proxyRateLimit(req, env) {
+  const ip = req.headers.get("CF-Connecting-IP") || "unknown";
+  if (env && env.PROXY_RATE_LIMITER) {
+    try {
+      const { success } = await env.PROXY_RATE_LIMITER.limit({ key: ip });
+      return success;
+    } catch {
+      return rlFallbackAllow(ip, 120, 60000);
+    }
+  }
+  return rlFallbackAllow(ip, 120, 60000);
+}
+// Minimal abuse guard: only http(s), and never proxy to loopback /
+// private / link-local addresses (SSRF-style abuse). Normal public
+// websites are unaffected.
+function isBlockedTarget(targetUrl) {
+  let u;
+  try { u = new URL(targetUrl); } catch { return true; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return true;
+  const h = u.hostname.toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const a = +m[1], b = +m[2];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return true;
+  return false;
+}
+__name(proxyRateLimit, "proxyRateLimit");
+__name(isBlockedTarget, "isBlockedTarget");
+
 function serveRoot() {
   return new Response(`
     <!DOCTYPE html>
-    <html lang="ja">
+    <html lang="en">
     <head>
       <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>BunProxy — Free Web Proxy | Unblock Any Website</title>
+      <meta name="description" content="BunProxy is a free web proxy that unblocks any website. No sign-up, no install — works on Chromebooks and school PCs. Just paste a URL and go.">
+      <link rel="canonical" href="https://bunproxy.s0u7a.f5.si/">
       <meta property="og:site_name" content="BunProxy" />
+      <meta property="og:type" content="website" />
+      <meta property="og:title" content="BunProxy — Free Web Proxy | Unblock Any Website" />
+      <meta property="og:description" content="A free web proxy to unblock any website. No sign-up, no install. Works on Chromebooks and school PCs." />
+      <meta property="og:url" content="https://bunproxy.s0u7a.f5.si/" />
+      <meta name="twitter:card" content="summary" />
       <script type="application/ld+json">
-        {"@context": "https://schema.org", "@type": "WebSite", "name": "BunProxy", "url": "https://bunproxy.s0u7a.net/"}
+        {"@context": "https://schema.org", "@type": "WebSite", "name": "BunProxy", "url": "https://bunproxy.s0u7a.f5.si/", "description": "Free web proxy to unblock any website. No sign-up, no install."}
       </script>
-      <title>BunProxy — Web Proxy</title>
       <style>
         :root {
             --paper: #f4f5f8;
@@ -440,20 +498,37 @@ function serveRoot() {
             letter-spacing: 0.06em;
             color: var(--ink);
         }
+        .brand { font-family: var(--font-mono); font-size: 0.8rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
         h1 {
-            font-size: clamp(2.2rem, 6vw, 3rem);
+            font-size: clamp(2rem, 6vw, 2.9rem);
             font-weight: 720;
-            letter-spacing: -0.05em;
-            line-height: 1.15;
+            letter-spacing: -0.04em;
+            line-height: 1.2;
             margin: 0 0 14px;
+            color: var(--ink);
+        }
+        h2 {
+            font-size: 1.15rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            margin: 0 0 16px;
             color: var(--ink);
         }
         .tagline {
             font-size: 0.98rem;
             color: var(--muted);
-            margin: 0 0 40px;
-            line-height: 1.95;
-            max-width: 600px;
+            margin: 0 0 28px;
+            line-height: 1.9;
+            max-width: 620px;
+        }
+        .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 32px; padding: 0; list-style: none; }
+        .badges li {
+            font-size: 0.8rem;
+            font-weight: 650;
+            border: 1px solid var(--line);
+            background: var(--surface);
+            border-radius: 999px;
+            padding: 4px 14px;
         }
         .search-box {
             background: var(--surface);
@@ -462,6 +537,7 @@ function serveRoot() {
             border-radius: 8px;
             margin-bottom: 56px;
         }
+        .search-box p { margin: 0 0 12px; font-size: 0.85rem; color: var(--muted); }
         form { display: flex; gap: 12px; }
         input {
             flex: 1;
@@ -490,12 +566,17 @@ function serveRoot() {
             white-space: nowrap;
         }
         button:hover { background: #c2271f; }
+        section { margin-bottom: 48px; }
+        .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 32px; }
+        .step { border-top: 1px solid var(--line); padding: 16px 0 18px; }
+        .step .num { font-family: var(--font-mono); font-size: 0.78rem; color: var(--heat); font-weight: 700; }
+        .step h3 { margin: 4px 0 6px; font-size: 0.95rem; font-weight: 650; }
+        .step p { font-size: 0.88rem; color: var(--muted); margin: 0; line-height: 1.85; }
         .features {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
             gap: 0 32px;
             text-align: left;
-            margin-bottom: 48px;
         }
         .feature-card {
             border-top: 1px solid var(--line);
@@ -509,6 +590,21 @@ function serveRoot() {
             color: var(--ink);
         }
         .feature-card p { font-size: 0.88rem; color: var(--muted); margin: 0; line-height: 1.85; }
+        .faq { border-top: 1px solid var(--line); }
+        .faq details { border-bottom: 1px solid var(--line); padding: 14px 0; }
+        .faq summary { font-weight: 650; font-size: 0.95rem; cursor: pointer; }
+        .faq p { font-size: 0.88rem; color: var(--muted); margin: 8px 0 4px; line-height: 1.85; }
+        .mirrors {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 20px 24px;
+            margin-bottom: 48px;
+        }
+        .mirrors h2 { margin-bottom: 8px; }
+        .mirrors p { font-size: 0.88rem; color: var(--muted); margin: 0 0 10px; }
+        .mirrors ul { margin: 0; padding-left: 1.2em; font-family: var(--font-mono); font-size: 0.85rem; }
+        .mirrors a { color: var(--ink); }
         .limitations {
             font-size: 0.8rem;
             color: var(--muted);
@@ -540,61 +636,133 @@ function serveRoot() {
         <div class="logo-container">
             <span class="logo" aria-hidden="true">BP</span>
         </div>
-        <h1>BunProxy</h1>
+        <p class="brand">BunProxy</p>
+        <h1>Free Web Proxy — Unblock Any Website</h1>
         <p class="tagline">
-           \u30A4\u30F3\u30BF\u30FC\u30CD\u30C3\u30C8\u3067\u771F\u306E\u81EA\u7531\u3092\u5F97\u308B\u305F\u3081\u306E\u30BD\u30EA\u30E5\u30FC\u30B7\u30E7\u30F3\u3002<br>
-           \u76E3\u8996\u3068\u30D5\u30A3\u30EB\u30BF\u30EA\u30F3\u30B0\u306F\u901A\u4FE1\u306E\u81EA\u7531\u306B\u9055\u53CD\u3057\u3066\u3044\u307E\u3059\u3002<br>
-           \u305D\u308C\u306B\u6297\u3044\u307E\u3057\u3087\u3046\u3002<br>(Created by @s0u7a Comment:\u5B66\u6821\u3067\u4F7F\u3063\u3066\u306D)
+           Blocked at school or work? Paste a URL and open it through BunProxy.
+           It runs on Cloudflare's global edge network, so pages load fast —
+           and there is nothing to install and no account to create.
         </p>
+        <ul class="badges">
+            <li>100% Free</li>
+            <li>No sign-up</li>
+            <li>No install</li>
+            <li>Works on Chromebook &amp; school PCs</li>
+            <li>Fast — Cloudflare edge</li>
+        </ul>
 
         <div class="search-box">
             <form action="/proxy" method="GET">
-                <input type="url" name="targetUrl" placeholder="https://youtube.com" required autofocus>
-                <button type="submit">Unlock</button>
+                <input type="url" name="targetUrl" placeholder="https://example.com" required autofocus>
+                <button type="submit">Unblock</button>
             </form>
+            <p>Tip: paste the full URL of the site you want to open, including https://</p>
         </div>
 
-        <div class="features">
-            <div class="feature-card">
-                <h3>All URL Parser</h3>
-                <p>\u8907\u96D1\u306AURL\u3084\u30EA\u30C0\u30A4\u30EC\u30AF\u30C8\u3092\u5F37\u529B\u306B\u89E3\u6790\u30FB\u6B63\u898F\u5316\u3002</p>
+        <section>
+            <h2>How it works</h2>
+            <div class="steps">
+                <div class="step">
+                    <span class="num">STEP 1</span>
+                    <h3>Paste a URL</h3>
+                    <p>Enter the address of the blocked website in the box above.</p>
+                </div>
+                <div class="step">
+                    <span class="num">STEP 2</span>
+                    <h3>We fetch it for you</h3>
+                    <p>BunProxy loads the page from Cloudflare's edge and rewrites its links, forms and cookies so they keep working inside the proxy.</p>
+                </div>
+                <div class="step">
+                    <span class="num">STEP 3</span>
+                    <h3>Browse freely</h3>
+                    <p>The site opens in the same tab. To your network, you are only visiting BunProxy.</p>
+                </div>
             </div>
-            <div class="feature-card">
-                <h3>Anti Redirect System</h3>
-                <p>\u30B5\u30FC\u30D0\u30FC\u30B5\u30A4\u30C9\u3067\u306E\u8FFD\u8DE1\u3092\u9632\u304E\u3001\u5B89\u5168\u306A\u30EB\u30FC\u30C8\u3092\u78BA\u4FDD\u3002\u3042\u3089\u3086\u308B\u65B9\u6CD5\u304B\u3089\u30EA\u30C0\u30A4\u30EC\u30AF\u30C8\u3092\u906E\u65AD\u3002</p>
+        </section>
+
+        <section>
+            <h2>Why BunProxy</h2>
+            <div class="features">
+                <div class="feature-card">
+                    <h3>Handles messy URLs</h3>
+                    <p>Complex URLs, redirects and query strings are parsed and normalized, so links that break other proxies keep working here.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Cookies &amp; forms keep working</h3>
+                    <p>Cookies are relayed through the proxy and stored only in your own browser, and forms are rewritten to submit through BunProxy — so many login-style sites stay usable.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Scripts stay in the proxy</h3>
+                    <p>A lightweight client script rewrites page requests as you browse, keeping you inside the proxy instead of leaking back to the original site.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Built on web standards</h3>
+                    <p>Implemented entirely with web-standard APIs — minimal code, minimal dependencies, nothing extra running in between.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Minimal by design</h3>
+                    <p>The whole service is a single file. Lightweight, fast, and easy to audit on GitHub.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Powered by Cloudflare Workers</h3>
+                    <p>Runs on Cloudflare Workers at the edge, close to you — not on a single crowded proxy server.</p>
+                </div>
             </div>
-            <div class="feature-card">
-                <h3>Native Protection</h3>
-                <p>\u751FURL\u3078\u306E\u76F4\u63A5\u30A2\u30AF\u30BB\u30B9\u3092\u906E\u65AD\u3057\u3001\u5E38\u306B\u30D7\u30ED\u30AD\u30B7\u7D4C\u7531\u3067\u4FDD\u8B77\u3002\u5F37\u529B\u306Ajavascript\u3092\u633F\u5165\u3057\u3001\u3059\u3079\u3066\u3092\u4FDD\u8B77\u3002</p>
+        </section>
+
+        <section>
+            <h2>FAQ</h2>
+            <div class="faq">
+                <details>
+                    <summary>Is BunProxy really free?</summary>
+                    <p>Yes. There is no sign-up, no premium tier and no install. Paste a URL and go.</p>
+                </details>
+                <details>
+                    <summary>Does it work at school or on a Chromebook?</summary>
+                    <p>BunProxy runs entirely in the browser — no extensions, no downloads, no admin rights — so it works on Chromebooks and locked-down school or work PCs, as long as this site itself is reachable. If this address ever gets blocked, try one of the mirror addresses below.</p>
+                </details>
+                <details>
+                    <summary>What does BunProxy log?</summary>
+                    <p>BunProxy has no accounts and does not store your browsing history or the URLs you visit in a database. Cookies from sites you visit are stored only in your own browser's local storage, never on our side. Requests do pass through Cloudflare's network to fetch pages, where standard delivery and security processing applies.</p>
+                </details>
+                <details>
+                    <summary>Is it safe?</summary>
+                    <p>Traffic between you and BunProxy is encrypted with HTTPS. Like any free web proxy, though, it is best for everyday browsing — please do not use it for banking, password managers or other highly sensitive accounts.</p>
+                </details>
+                <details>
+                    <summary>Why doesn't a site load?</summary>
+                    <p>Some sites actively detect and block proxies, and heavy video streaming may not work well through a web proxy. If a page fails, try again later or try a mirror below.</p>
+                </details>
             </div>
-            <div class="feature-card">
-                <h3>Powered by web standard&bun</h3>
-                <p>\u3059\u3079\u3066\u306E\u6A5F\u80FD\u3092Web\u6A19\u6E96\u3068Bun\u3067\u5B9F\u88C5\u3002\u6700\u9069\u306A\u6027\u80FD\u3068\u5B89\u5168\u6027\u3092\u63D0\u4F9B\u3002</p>
-            </div>
-            <div class="feature-card">
-                <h3>Minimal</h3>
-                <p>\u6700\u5C0F\u9650\u306E\u4F9D\u5B58\u95A2\u4FC2\u3068\u30B3\u30FC\u30C9\u3002\u8EFD\u91CF\u3067\u9AD8\u901F\u3002\u30D5\u30A1\u30A4\u30EB\u306Findex.ts\u306E\u307F\u3002</p>
-            </div>
-            <div class="feature-card">
-                <h3>cloudflare workers</h3>
-                <p>Cloudflare Workers\u4E0A\u3067\u52D5\u4F5C\u3002Cloudflare\u306E\u4FE1\u983C\u6027\u3068\u30BB\u30AD\u30E5\u30EA\u30C6\u30A3\u3092\u6D3B\u7528\u3002</p>
-            </div>
+        </section>
+
+        <div class="mirrors">
+            <h2>Blocked? Try a mirror</h2>
+            <p>BunProxy runs at several addresses. If one is blocked on your network, try another — they all open the same service.</p>
+            <ul>
+                <li><a href="https://bunproxy.s0u7a.f5.si/">bunproxy.s0u7a.f5.si</a> (main)</li>
+                <li><a href="https://proxy.s0u7a.f5.si/">proxy.s0u7a.f5.si</a></li>
+                <li><a href="https://go.s0u7a.f5.si/">go.s0u7a.f5.si</a></li>
+                <li><a href="https://web.s0u7a.f5.si/">web.s0u7a.f5.si</a></li>
+                <li><a href="https://bunproxy.s0u7a.net/">bunproxy.s0u7a.net</a></li>
+            </ul>
         </div>
 
         <div class="limitations">
-            <p><strong>\u52D5\u4F5C\u30B9\u30C6\u30FC\u30BF\u30B9:</strong> ALPN/HSTS\u306A\u3069\u306E\u4E00\u90E8\u306E\u9AD8\u5EA6\u306A\u30D7\u30ED\u30C8\u30B3\u30EB\u62E1\u5F35\u306F\u610F\u56F3\u7684\u306B\u7121\u52B9\u5316\u3055\u308C\u3066\u3044\u307E\u3059\u3002<br>HTTP3\u3084QUIC\u306A\u3069\u306E\u9AD8\u5EA6\u306A\u30D7\u30ED\u30C8\u30B3\u30EB\u306F\u5BFE\u5FDC\u3057\u3066\u3044\u307E\u305B\u3093\u3002\u4ECA\u5F8C\u5BFE\u5FDC\u4E88\u5B9A\u3067\u3059\u3002
-            <br>\u4E3B\u8981\u306Aweb\u30B5\u30A4\u30C8\u3067\u30C6\u30B9\u30C8\u3055\u308C\u3001\u554F\u984C\u306A\u304F\u52D5\u4F5C\u3057\u3066\u3044\u307E\u3059\u3002\u554F\u984C\u304C\u3042\u308C\u3070\u3001\u305C\u3072\u5831\u544A\u3057\u3066\u304F\u3060\u3055\u3044\u3002github: <a href="https://github.com/s0u7a/">s0u7a</a></p>
+            <p><strong>Status:</strong> Some advanced protocol extensions (ALPN/HSTS) are intentionally disabled, and HTTP/3 / QUIC are not supported yet. Most major websites work fine. Found a problem? Report it on GitHub: <a href="https://github.com/souta-lab/bunproxy">souta-lab/bunproxy</a></p>
+            <p lang="ja">BunProxy は無料の Web プロキシです。学校や職場でブロックされたサイトも、URL を貼るだけで開けます。登録不要・インストール不要。日本語の説明は GitHub の README を見てね。</p>
         </div>
 
         <footer>
-            Developed by <a href="https://github.com/s0u7a" target="_blank">@s0u7a</a>
+            Developed by <a href="https://github.com/souta-lab" target="_blank">@souta-lab</a> — <a href="https://github.com/souta-lab/bunproxy">BunProxy on GitHub</a>
         </footer>
       </div>
     </body>
     </html>`, {
-    headers: { "Content-Type": "text/html" }
+    headers: { "Content-Type": "text/html; charset=UTF-8" }
   });
 }
+
 __name(serveRoot, "serveRoot");
 var index_default = {
   async fetch(req, env, ctx) {
@@ -608,6 +776,12 @@ var index_default = {
     const targetUrl = UrlManager.resolveTarget(url, req);
     if (!targetUrl) {
       return new Response("Invalid or Missing Target URL", { status: 400 });
+    }
+    if (isBlockedTarget(targetUrl)) {
+      return new Response("Blocked Target URL", { status: 403 });
+    }
+    if (!(await proxyRateLimit(req, env))) {
+      return new Response("Too Many Requests - please wait a minute and try again.", { status: 429, headers: { "Retry-After": "60" } });
     }
     const upstreamReqInit = {
       method: req.method,
