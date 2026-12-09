@@ -1,6 +1,6 @@
 # 🌐 BunProxy
 
-Cloudflare Workers 上で動く Web プロキシ。`bunproxy.s0u7a.net` で稼働。
+Cloudflare Workers 上で動く Web プロキシ。本命は `bunproxy.s0u7a.f5.si`、ミラーは proxy / go / web.s0u7a.f5.si と bunproxy.s0u7a.net。
 
 ## ✨ 仕組み
 
@@ -18,7 +18,7 @@ bunx wrangler deploy --config wrangler.jsonc
 | 項目 | 値 |
 | --- | --- |
 | Worker 名 | `bunproxy` |
-| カスタムドメイン | `bunproxy.s0u7a.net` |
+| カスタムドメイン | `bunproxy.s0u7a.f5.si`（本命）＋ミラー4件（wrangler.jsonc の routes 参照） |
 | エントリ | `src/index.js`（ビルド済みバンドル） |
 
 > ℹ️ アーカイブ済み Cloudflare Worker の renamed deployment です。オリジナルの Worker 版はローカルにバックアップがあります。
