@@ -1084,7 +1084,7 @@ var CLIENT_SCRIPT = `
                         }
                     } catch(e) {}
                     if (suffixAbs) absolute = suffixAbs;
-                    else if (assetDir && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
+                    else if (assetDir && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map|zip|bin|data)$/.test(self.pathname) ||
                         (/^\\/[^\\/]+\\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.test(self.pathname)))) {
                         try { absolute = new URL("." + self.pathname, assetDir).href + self.search + self.hash; }
                         catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
@@ -1221,6 +1221,18 @@ var CLIENT_SCRIPT = `
     // Bare specifiers pass through for importmap resolution.
     window.__bpDynImport = function(u, o) {
         const s = String(u);
+        // Learn the module directory as assetDir (q-bunproxy-promo-0054):
+        // Pyodide derives indexURL from the stack-trace fileName, which
+        // on the proxy origin collapses to the proxy root, so its
+        // python_stdlib.zip fetch lands on /python_stdlib.zip. With the
+        // imported module's real directory recorded, the root-file
+        // assetDir remap in proxify re-roots it under the CDN dir.
+        try {
+            if (/^https?:\\/\\//i.test(s)) {
+                lastAssetDir = new URL(".", s).href;
+                sessionStorage.setItem("bp_asset_dir", lastAssetDir);
+            }
+        } catch(e) {}
         const t = (/^(https?:)?\\/\\//i.test(s) || s.charAt(0) === "/" ||
             s.indexOf("./") === 0 || s.indexOf("../") === 0) ? proxify(s) : s;
         return o !== undefined ? import(t, o) : import(t);
