@@ -132,6 +132,20 @@ var HeaderManager = class {
       cleaned.set("Origin", "https://www.youtube.com");
       cleaned.set("Referer", "https://www.youtube.com/");
     }
+    // YouTube consent hygiene: without CONSENT/SOCS cookies YouTube may
+    // serve the consent interstitial instead of the page. NOTE (measured
+    // 2026-12-10, q-bunproxy-promo-0018): browser-like headers + these
+    // cookies do NOT reduce the google.com/sorry bot-check rate (baseline
+    // 2/6 sorry vs enriched 3/6 through the live Worker). Sorry avoidance
+    // is handled by retry + embed fallback in the fetch handler, not here.
+    if (/(^|\.)youtube(-nocookie)?\.com$/.test(new URL(targetUrl).hostname)) {
+      if (!cleaned.get("Accept-Language")) cleaned.set("Accept-Language", "ja,en-US;q=0.9,en;q=0.8");
+      const cookie = cleaned.get("Cookie") || "";
+      if (!/(^|;\s*)CONSENT=/.test(cookie)) {
+        const consent = "CONSENT=YES+cb.20240101-00-p0.en+FX+667; SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjQwMTAxLjA3X3AxGgJlbiACGgYIgJ7prQY";
+        cleaned.set("Cookie", cookie ? `${cookie}; ${consent}` : consent);
+      }
+    }
     return cleaned;
   }
   static prepareResponse(headers, status) {
@@ -159,6 +173,19 @@ var ContentRewriter = class {
     __name(this, "ContentRewriter");
   }
   static async transform(res, targetUrl) {
+    // Redirect rewrite: with redirect:"manual" the upstream 3xx used to be
+    // passed through untouched, so the browser followed Location OUTSIDE
+    // the proxy (google.com/sorry, googlevideo, m->desktop, ...). Rewrite
+    // Location to a proxied URL resolved against the target, keeping the
+    // status and other headers. (q-bunproxy-promo-0018)
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("Location");
+      if (location) {
+        const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+        headers.set("Location", UrlManager.proxify(location, targetUrl));
+        return new Response(res.body, { status: res.status, headers });
+      }
+    }
     const contentType = (res.headers.get("Content-Type") || "").toLowerCase();
     if (contentType.includes("text/html")) {
       return this.rewriteHtml(res, targetUrl);
@@ -848,7 +875,41 @@ var index_default = {
       }
     }
     try {
-      const res = await fetch(targetUrl, upstreamReqInit);
+      let res = await fetch(targetUrl, upstreamReqInit);
+      // Sorry avoidance (q-bunproxy-promo-0018, measured 2026-12-10):
+      // YouTube answers a probabilistic share of Worker-egress watch/m
+      // requests with 302 -> google.com/sorry (baseline 2/6, browser-header
+      // + consent-cookie enriched 3/6, m.youtube 2/6; embed 0/6). Headers
+      // do not move the rate; it is egress-IP reputation, re-rolled per
+      // fetch. So: on a sorry redirect for a YouTube GET, retry the same
+      // target up to 3 more times (p(all sorry) ~ 0.4^4 ~= 3%), and if a
+      // /watch?v=<id> still gets sorry, fall back to /embed/<id>, which
+      // measured 6/6 200. The embed page is served under the watch URL;
+      // its assets resolve against the embed target for rewriting.
+      const isSorry = (r) => {
+        if (r.status < 300 || r.status >= 400) return false;
+        const loc = r.headers.get("Location") || "";
+        return /^https?:\/\/([^/]+\.)?google\.com\/sorry(\/|\?|$)/.test(loc) || /^https?:\/\/([^/]+\.)?youtube\.com\/sorry(\/|\?|$)/.test(loc);
+      };
+      const targetHost = new URL(targetUrl).hostname;
+      if (req.method === "GET" && /(^|\.)youtube(-nocookie)?\.com$/.test(targetHost) && isSorry(res)) {
+        for (let attempt = 0; attempt < 3 && isSorry(res); attempt++) {
+          res = await fetch(targetUrl, upstreamReqInit);
+        }
+        if (isSorry(res)) {
+          const watch = new URL(targetUrl);
+          const videoId = watch.pathname === "/watch" ? watch.searchParams.get("v") : null;
+          if (videoId && /^[\w-]{6,20}$/.test(videoId)) {
+            const embedUrl = `https://www.youtube.com/embed/${videoId}?autoplay=1`;
+            const embedRes = await fetch(embedUrl, {
+              method: "GET",
+              headers: HeaderManager.prepareRequest(req.headers, embedUrl),
+              redirect: "manual"
+            });
+            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl);
+          }
+        }
+      }
       return ContentRewriter.transform(res, targetUrl);
     } catch (e) {
       return new Response(`Proxy Error: ${String(e)}`, { status: 502 });
