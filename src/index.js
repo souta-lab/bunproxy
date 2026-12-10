@@ -330,10 +330,23 @@ var ContentRewriter = class {
     rewriter.on("script", stripHandler).on("link", stripHandler);
     rewriter.on("link", rewriteUrlAttrs).on("script", rewriteUrlAttrs).on("img", rewriteUrlAttrs).on("source", rewriteUrlAttrs).on("iframe", rewriteUrlAttrs).on("video", rewriteUrlAttrs).on("audio", rewriteUrlAttrs).on("embed", rewriteUrlAttrs).on("track", rewriteUrlAttrs).on("use", rewriteUrlAttrs).on("a", rewriteUrlAttrs).on("area", rewriteUrlAttrs).on("object", rewriteUrlAttrs).on("input", rewriteUrlAttrs);
     rewriter.on("*", rewriteStyleAttr);
+    // Inline <style> text: @font-face url(...) leaks direct (fonts.gstatic
+    // woff2 measured 2026-12-10); external CSS is handled by rewriteCss.
+    let styleBuf = "";
+    rewriter.on("style", {
+      text(t) {
+        styleBuf += t.text;
+        if (t.lastInTextNode) {
+          t.replace(styleBuf.replace(/url\(['"]?([^'")\s]+)['"]?\)/g, (_, u) =>
+            /^(data:|blob:)/i.test(u) ? `url("${u}")` : `url("${UrlManager.proxify(decodeEntities(u), targetUrl)}")`), { html: true });
+          styleBuf = "";
+        } else t.remove();
+      }
+    });
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26e&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26f&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
