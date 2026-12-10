@@ -1652,7 +1652,7 @@ var CLIENT_SCRIPT = `
         if (node.hasAttribute("style")) {
              const val = node.getAttribute("style");
              if (val.includes("url(")) {
-                 const p = val.replace(/url\\(['"]?(.+?)['"]?\\)/g, (_, u) => "url('"+proxify(u.replace(/\\(.)/g, "$1"))+"')");
+                 const p = val.replace(/url\\(['"]?(.+?)['"]?\\)/g, (_, u) => "url('"+proxify(u.replace(/\\\\(.)/g, "$1"))+"')");
                  // Only write on change: an unconditional setAttribute
                  // re-triggers this observer forever and starves the main
                  // thread (watch page hang, measured 2026-12-10).
@@ -1670,7 +1670,7 @@ var CLIENT_SCRIPT = `
         // target; the site then re-set the escaped text and the font
         // went direct into a CORS wall. Unescape before proxifying.
         return String(css).replace(/url\\(\\s*['"]?([^'")\\s]+)['"]?\\s*\\)/g,
-            (_, u) => "url('" + proxify(u.replace(/\\(.)/g, "$1")) + "')");
+            (_, u) => "url('" + proxify(u.replace(/\\\\(.)/g, "$1")) + "')");
     }
     try {
         const proto = window.CSSStyleSheet && CSSStyleSheet.prototype;
