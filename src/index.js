@@ -270,6 +270,13 @@ var ContentRewriter = class {
   }
   static async rewriteHtml(res, targetUrl) {
     const { headers, initCookies } = HeaderManager.prepareResponse(res.headers, res.status);
+    // Block direct script/connect leaks that rewriting cannot reach, notably
+    // the Cloudflare Web Analytics beacon auto-injected by the edge AFTER
+    // this Worker responds (static.cloudflareinsights.com, measured direct
+    // 2026-12-10 q-bunproxy-promo-0029; zone auto_install could not be
+    // disabled via OAuth API: PATCH rum/site_info 405). Proxied resources
+    // are rewritten to this origin, so 'self' keeps them working.
+    headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob:; connect-src 'self' blob: data: ws: wss:");
     const buffer = await res.arrayBuffer();
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
