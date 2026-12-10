@@ -443,7 +443,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-37&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-38&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -552,6 +552,12 @@ var CLIENT_SCRIPT = `
     if (window.__INITIAL_COOKIES__) CookieJar.ingest(window.__INITIAL_COOKIES__);
 
     // --- URL Rewriter ---
+    // Client-side asset-dir memory: the server bp_base cookie is not
+    // reliable (edge cache hits strip Set-Cookie; measured Squoosh
+    // q-0037, cookie absent on repeat loads). Remember the directory
+    // of asset URLs proxify itself resolves, in sessionStorage.
+    let lastAssetDir = "";
+    try { lastAssetDir = sessionStorage.getItem("bp_asset_dir") || ""; } catch(e) {}
     const SKIP_RE = /^\\s*(?:#|javascript:|data:|blob:|about:|mailto:|tel:|sms:|view-source:|chrome(?:-extension)?:)/i;
     function proxify(input) {
         if (input == null || !currentTarget) return input;
@@ -578,9 +584,14 @@ var CLIENT_SCRIPT = `
                     // AMD loader preload->script double proxify, q-0037) must
                     // resolve on the target origin as-is, not under bp_base again.
                     const bm = document.cookie.match(/(?:^|;\\s*)bp_base=([^;]+)/);
-                    if (bm && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
+                    const assetDir = lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
+                    if (/\\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) && self.pathname.lastIndexOf("/") > 0) {
+                        lastAssetDir = base.origin + self.pathname.slice(0, self.pathname.lastIndexOf("/") + 1);
+                        try { sessionStorage.setItem("bp_asset_dir", lastAssetDir); } catch(e) {}
+                    }
+                    if (assetDir && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
                         (/^\\/[^\\/]+\\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.test(self.pathname)))) {
-                        try { absolute = new URL("." + self.pathname, decodeURIComponent(bm[1])).href + self.search + self.hash; }
+                        try { absolute = new URL("." + self.pathname, assetDir).href + self.search + self.hash; }
                         catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
                     } else absolute = base.origin + self.pathname + self.search + self.hash;
                     return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
