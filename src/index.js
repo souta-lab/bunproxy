@@ -458,7 +458,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-40&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-41&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -548,16 +548,22 @@ var CLIENT_SCRIPT = `
     if (navigator.serviceWorker) {
         navigator.serviceWorker.getRegistrations().then(r => r.forEach(reg => reg.unregister()));
         try {
-            navigator.serviceWorker.register = function() {
-                return Promise.resolve({
-                    scope: window.location.origin + "/",
-                    installing: null, waiting: null, active: null,
-                    unregister: function() { return Promise.resolve(true); },
-                    update: function() { return Promise.resolve(); },
-                    addEventListener: function() {},
-                    removeEventListener: function() {}
-                });
+            const fakeReg = {
+                scope: window.location.origin + "/",
+                installing: null, waiting: null, active: null,
+                unregister: function() { return Promise.resolve(true); },
+                update: function() { return Promise.resolve(); },
+                addEventListener: function() {},
+                removeEventListener: function() {}
             };
+            navigator.serviceWorker.register = function() {
+                return Promise.resolve(fakeReg);
+            };
+            // ready would otherwise never resolve with no real SW.
+            Object.defineProperty(navigator.serviceWorker, "ready", {
+                configurable: true,
+                get: function() { return Promise.resolve(fakeReg); }
+            });
         } catch(e) {}
     }
 
