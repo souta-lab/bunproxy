@@ -133,6 +133,7 @@ var UrlManager = class {
   /** Rewrites a resource URL (CSS/JS import) to be proxied. */
   static proxify(resource, baseUrl) {
     if (!resource) return "";
+    if (/^(#|javascript:|data:|blob:|about:|mailto:|tel:)/i.test(resource)) return resource;
     try {
       if (resource.startsWith("http")) return this.wrap(resource);
       return this.wrap(new URL(resource, baseUrl).href);
@@ -327,12 +328,12 @@ var ContentRewriter = class {
       }
     };
     rewriter.on("script", stripHandler).on("link", stripHandler);
-    rewriter.on("link", rewriteUrlAttrs).on("script", rewriteUrlAttrs).on("img", rewriteUrlAttrs).on("source", rewriteUrlAttrs).on("iframe", rewriteUrlAttrs).on("video", rewriteUrlAttrs).on("audio", rewriteUrlAttrs).on("embed", rewriteUrlAttrs).on("track", rewriteUrlAttrs).on("use", rewriteUrlAttrs);
+    rewriter.on("link", rewriteUrlAttrs).on("script", rewriteUrlAttrs).on("img", rewriteUrlAttrs).on("source", rewriteUrlAttrs).on("iframe", rewriteUrlAttrs).on("video", rewriteUrlAttrs).on("audio", rewriteUrlAttrs).on("embed", rewriteUrlAttrs).on("track", rewriteUrlAttrs).on("use", rewriteUrlAttrs).on("a", rewriteUrlAttrs).on("area", rewriteUrlAttrs).on("object", rewriteUrlAttrs).on("input", rewriteUrlAttrs);
     rewriter.on("*", rewriteStyleAttr);
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26c&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -407,7 +408,7 @@ var CLIENT_SCRIPT = `
     // --- Hardening & Overrides ---
     // Force Bing/etc to use location.replace (hooked) instead of location.href assignment
     try {
-        Object.defineProperty(document, "referrer", { get: () => "", configurable: true });
+        Object.defineProperty(document, "referrer", { get: () => window.location.origin + "/", configurable: true });
     } catch(e) {}
     
     // Kill Service Workers (they bypass proxy)
@@ -441,23 +442,48 @@ var CLIENT_SCRIPT = `
     if (window.__INITIAL_COOKIES__) CookieJar.ingest(window.__INITIAL_COOKIES__);
 
     // --- URL Rewriter ---
-    function proxify(url) {
-        if (!url || !currentTarget) return url;
-        if (url.includes(CFG.PROXY_PATH + "?" + CFG.PARAM)) return url;
-        try { if (new URL(url, window.location.href).pathname.startsWith(CFG.PROXY_PATH + "/")) return url; } catch(e) {}
-        
+    const SKIP_RE = /^\\s*(?:#|javascript:|data:|blob:|about:|mailto:|tel:|sms:|view-source:|chrome(?:-extension)?:)/i;
+    function proxify(input) {
+        if (input == null || !currentTarget) return input;
+        const url = String(input);
+        if (!url || SKIP_RE.test(url)) return input;
+        if (url.includes(CFG.PROXY_PATH + "?" + CFG.PARAM)) return input;
+        try { if (new URL(url, window.location.href).pathname.startsWith(CFG.PROXY_PATH + "/")) return input; } catch(e) {}
         try {
-            // Resolve relative to current proxy page -> effectively relative to origin. 
-            // We need to act as if resolving against target.
-            // Simplification: Append to Proxy API
             const base = new URL(currentTarget);
             let absolute;
-            if (url.startsWith("http")) absolute = url;
+            // Sites build API URLs from window.location.origin, which on
+            // a proxied page is the proxy origin (YouTube player POSTs
+            // /youtubei/v1/player that way, measured 2026-12-10). A
+            // same-origin absolute URL outside /proxy is really a
+            // target-origin path; remap it before wrapping.
+            try {
+                const self = new URL(url, window.location.href);
+                if (self.origin === window.location.origin && !self.pathname.startsWith(CFG.PROXY_PATH) && self.pathname !== "/s_override.js") {
+                    absolute = base.origin + self.pathname + self.search + self.hash;
+                    return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
+                }
+            } catch(e) {}
+            const m = url.match(/^([a-z][a-z0-9+.-]*):/i);
+            if (m) { if (!/^https?$/i.test(m[1])) return input; absolute = url; }
             else if (url.startsWith("//")) absolute = base.protocol + url;
-            else absolute = new URL(url, base).href; // Resolve relative
-            
+            else absolute = new URL(url, base).href;
+            // Mirror server UrlManager.wrap: Closure loader URLs must keep
+            // their /_/js/ or /_/ss/ path or the loader rejects its own URL.
+            const u = new URL(absolute);
+            if (/\\/_\\/(js|ss)\\//.test(u.pathname))
+                return CFG.PROXY_PATH + u.pathname + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
             return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
-        } catch { return url; }
+        } catch { return input; }
+    }
+    function proxifySrcset(value) {
+        if (!value) return value;
+        return String(value).split(",").map(part => {
+            const tokens = part.trim().split(/\\s+/);
+            if (!tokens[0] || SKIP_RE.test(tokens[0])) return part;
+            tokens[0] = proxify(tokens[0]);
+            return tokens.join(" ");
+        }).join(", ");
     }
 
     // --- Interceptors ---
@@ -466,16 +492,18 @@ var CLIENT_SCRIPT = `
     window.fetch = async function(input, init = {}) {
         let url = input instanceof Request ? input.url : input;
         url = proxify(url);
-        
-        // Headers
         const headers = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
         const cookies = CookieJar.toHeader();
         if (cookies) headers.set(CFG.COOKIE_KEY_REQ, cookies);
-        
-        const newInit = { ...init, headers };
-        if (input instanceof Request && input.body && !newInit.body) newInit.body = input.body;
-
-        const res = await origFetch(url, newInit);
+        let reqInput = url;
+        let newInit = { ...init, headers };
+        if (input instanceof Request) {
+            // Preserve method/body/mode of a Request object; passing only
+            // the URL would silently downgrade POSTs to GET.
+            try { reqInput = new Request(url, input); newInit = { ...init, headers }; }
+            catch(e) { if (input.body && !newInit.body) { newInit.body = input.body; newInit.duplex = "half"; } if (!newInit.method) newInit.method = input.method; }
+        }
+        const res = await origFetch(reqInput, newInit);
         
         // Response Cookies
         const setCookies = res.headers.get(CFG.COOKIE_KEY_RES);
@@ -503,27 +531,100 @@ var CLIENT_SCRIPT = `
         return origXhrSend.call(this, body);
     };
 
+    // 3. sendBeacon (YouTube QoE stats ping: POST type=Ping, measured
+    // 2026-12-10 q-bunproxy-promo-0026; fetch/XHR hooks never see it)
+    if (navigator.sendBeacon) {
+        const origBeacon = navigator.sendBeacon.bind(navigator);
+        navigator.sendBeacon = function(url, data) { return origBeacon(proxify(url), data); };
+    }
+    // 4. EventSource / Worker script URLs (worker internals remain a
+    // separate realm; at least the worker script itself goes via proxy)
+    if (window.EventSource) {
+        const OrigES = window.EventSource;
+        window.EventSource = function(url, init) { return new OrigES(proxify(url), init); };
+        window.EventSource.prototype = OrigES.prototype;
+    }
+    if (window.Worker) {
+        const OrigWorker = window.Worker;
+        window.Worker = function(url, opts) { return new OrigWorker(proxify(url), opts); };
+        window.Worker.prototype = OrigWorker.prototype;
+    }
+    // 5. window.open navigation stays in the proxy
+    const origOpen = window.open;
+    window.open = function(url, ...rest) { return origOpen.call(window, url ? proxify(url) : url, ...rest); };
+
+    // 6. Element property setters + setAttribute: script/img elements
+    // created detached (document.createElement + el.src = absolute) start
+    // fetching on insertion, before the async MutationObserver can run
+    // (doubleclick ad_status.js + google.com/js/th, measured 2026-12-10).
+    // Hooking the setters rewrites synchronously at assignment time.
+    const URL_ATTRS = { src: 1, href: 1, action: 1, data: 1, poster: 1, formaction: 1 };
+    function hookProp(proto, prop, isSrcset) {
+        if (!proto) return;
+        const desc = Object.getOwnPropertyDescriptor(proto, prop);
+        if (!desc || !desc.set || !desc.configurable) return;
+        Object.defineProperty(proto, prop, {
+            configurable: true, enumerable: desc.enumerable,
+            get: desc.get,
+            set: function(v) { desc.set.call(this, isSrcset ? proxifySrcset(v) : proxify(v)); }
+        });
+    }
+    try {
+        hookProp(window.HTMLScriptElement && HTMLScriptElement.prototype, "src");
+        hookProp(window.HTMLImageElement && HTMLImageElement.prototype, "src");
+        hookProp(window.HTMLImageElement && HTMLImageElement.prototype, "srcset", true);
+        hookProp(window.HTMLIFrameElement && HTMLIFrameElement.prototype, "src");
+        hookProp(window.HTMLLinkElement && HTMLLinkElement.prototype, "href");
+        hookProp(window.HTMLMediaElement && HTMLMediaElement.prototype, "src");
+        hookProp(window.HTMLSourceElement && HTMLSourceElement.prototype, "src");
+        hookProp(window.HTMLSourceElement && HTMLSourceElement.prototype, "srcset", true);
+        hookProp(window.HTMLEmbedElement && HTMLEmbedElement.prototype, "src");
+        hookProp(window.HTMLTrackElement && HTMLTrackElement.prototype, "src");
+        hookProp(window.HTMLInputElement && HTMLInputElement.prototype, "src");
+        hookProp(window.HTMLFormElement && HTMLFormElement.prototype, "action");
+        hookProp(window.HTMLObjectElement && HTMLObjectElement.prototype, "data");
+        hookProp(window.HTMLVideoElement && HTMLVideoElement.prototype, "poster");
+    } catch(e) {}
+    const origSetAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function(name, value) {
+        const n = String(name).toLowerCase();
+        if (URL_ATTRS[n]) value = proxify(value);
+        else if (n === "srcset") value = proxifySrcset(value);
+        return origSetAttribute.call(this, name, value);
+    };
+
     // --- DOM Observer (Auto-Rewrite) ---
-    const ATTRS = ["src", "href", "action", "data", "poster"];
+    const ATTRS = ["src", "href", "action", "data", "poster", "formaction"];
     function processNode(node) {
         if (node.nodeType !== 1) return;
-        // Strip Integrity/CORS
+        // innerHTML/fragment insertions report only the top node; walk
+        // descendants or nested script/img URLs leak untouched.
+        processElement(node);
+        if (node.querySelectorAll) node.querySelectorAll("[src],[href],[action],[data],[poster],[srcset],[style]").forEach(processElement);
+    }
+    function processElement(node) {
         if (node.hasAttribute("integrity")) node.removeAttribute("integrity");
         if (node.hasAttribute("crossorigin")) node.removeAttribute("crossorigin");
-
-        // Rewrite URLs
         ATTRS.forEach(a => {
             if (node.hasAttribute(a)) {
                 const val = node.getAttribute(a);
                 const p = proxify(val);
-                if (val !== p) node.setAttribute(a, p);
+                if (val !== p) origSetAttribute.call(node, a, p);
             }
         });
-        // Special: Styles
+        if (node.hasAttribute("srcset")) {
+            const val = node.getAttribute("srcset");
+            const p = proxifySrcset(val);
+            if (val !== p) origSetAttribute.call(node, "srcset", p);
+        }
         if (node.hasAttribute("style")) {
              const val = node.getAttribute("style");
              if (val.includes("url(")) {
-                 node.setAttribute("style", val.replace(/url\\(['"]?(.+?)['"]?\\)/g, (_, u) => "url('"+proxify(u)+"')"));
+                 const p = val.replace(/url\\(['"]?(.+?)['"]?\\)/g, (_, u) => "url('"+proxify(u)+"')");
+                 // Only write on change: an unconditional setAttribute
+                 // re-triggers this observer forever and starves the main
+                 // thread (watch page hang, measured 2026-12-10).
+                 if (p !== val) origSetAttribute.call(node, "style", p);
              }
         }
     }
@@ -533,7 +634,7 @@ var CLIENT_SCRIPT = `
             if (m.type === "attributes") processNode(m.target);
             else m.addedNodes.forEach(processNode);
         });
-    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: [...ATTRS, "style"] });
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: [...ATTRS, "srcset", "style"] });
     
     console.log("[Proxy] Loaded");
 })();
@@ -985,6 +1086,18 @@ var index_default = {
             });
             if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl);
           }
+        }
+      }
+      // Same sorry re-roll for youtubei POSTs (q-bunproxy-promo-0026,
+      // measured 2026-12-10): the embed player's /youtubei/v1/player
+      // POST gets 403 + Google Sorry HTML from Worker egress IPs, which
+      // left the player buffering forever. Body is an ArrayBuffer, so
+      // the request replays cleanly; retry up to 4 more times.
+      if (req.method === "POST" && /(^|\.)youtube(-nocookie)?\.com$/.test(targetHost) && new URL(targetUrl).pathname.startsWith("/youtubei/")) {
+        for (let attempt = 0; attempt < 4 && res.status === 403 && (res.headers.get("Content-Type") || "").includes("text/html"); attempt++) {
+          const peek = await res.clone().text().catch(() => "");
+          if (!peek.includes("automated queries") && !peek.includes("<title>Sorry")) break;
+          res = await fetch(targetUrl, upstreamReqInit);
         }
       }
       return ContentRewriter.transform(res, targetUrl);
