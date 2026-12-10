@@ -443,7 +443,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-38&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-39&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -720,7 +720,16 @@ var CLIENT_SCRIPT = `
         Object.defineProperty(proto, prop, {
             configurable: true, enumerable: desc.enumerable,
             get: desc.get,
-            set: function(v) { desc.set.call(this, isSrcset ? proxifySrcset(v) : proxify(v)); }
+            set: function(v) {
+                // Remember the pre-proxify URL: AMD loaders (Squoosh)
+                // key modules by requested URL but register under
+                // document.currentScript.src, which proxify rewrites
+                // to /proxy?... and the keys never match (q-0037).
+                if (prop === "src" && this.tagName === "SCRIPT") {
+                    try { this.dataset.bpOrigSrc = new URL(v, window.location.href).href; } catch(e) {}
+                }
+                desc.set.call(this, isSrcset ? proxifySrcset(v) : proxify(v));
+            }
         });
     }
     try {
@@ -742,10 +751,32 @@ var CLIENT_SCRIPT = `
     const origSetAttribute = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function(name, value) {
         const n = String(name).toLowerCase();
+        if (n === "src" && this.tagName === "SCRIPT") {
+            try { this.dataset.bpOrigSrc = new URL(value, window.location.href).href; } catch(e) {}
+        }
         if (URL_ATTRS[n]) value = proxify(value);
         else if (n === "srcset") value = proxifySrcset(value);
         return origSetAttribute.call(this, name, value);
     };
+    // document.currentScript.src must report the pre-proxify URL (see
+    // bpOrigSrc above) or AMD module registration keys mismatch.
+    try {
+        const csDesc = Object.getOwnPropertyDescriptor(Document.prototype, "currentScript");
+        if (csDesc && csDesc.get && csDesc.configurable) {
+            Object.defineProperty(document, "currentScript", {
+                configurable: true,
+                get: function() {
+                    const el = csDesc.get.call(document);
+                    if (!el || !el.dataset || !el.dataset.bpOrigSrc) return el;
+                    return new Proxy(el, { get: function(t, p) {
+                        if (p === "src") return t.dataset.bpOrigSrc;
+                        const v = t[p];
+                        return typeof v === "function" ? v.bind(t) : v;
+                    }});
+                }
+            });
+        }
+    } catch(e) {}
     // 7. innerHTML/outerHTML/insertAdjacentHTML: fragment parsing starts
     // fetching nested img/script URLs before MutationObserver runs
     // (measured 2026-12-10 selftest: direct fetch, then proxified refetch).
