@@ -526,7 +526,7 @@ function serveRoot() {
       <meta property="og:site_name" content="BunProxy" />
       <meta property="og:type" content="website" />
       <meta property="og:title" content="BunProxy — Free Web Proxy | Unblock Any Website" />
-      <meta property="og:description" content="A free web proxy to unblock any website. No sign-up, no install. Works on Chromebooks and school PCs." />
+      <meta property="og:description" content="A free web proxy to unblock any website. No sign-up, no install. For Chromebooks and school PCs." />
       <meta property="og:url" content="https://bunproxy.s0u7a.f5.si/" />
       <meta name="twitter:card" content="summary" />
       <script type="application/ld+json">
@@ -726,7 +726,7 @@ function serveRoot() {
             <li>100% Free</li>
             <li>No sign-up</li>
             <li>No install</li>
-            <li>Works on Chromebook &amp; school PCs</li>
+            <li>For Chromebook &amp; school PCs</li>
             <li>Fast — Cloudflare edge</li>
         </ul>
 
@@ -764,7 +764,7 @@ function serveRoot() {
             <div class="features">
                 <div class="feature-card">
                     <h3>Handles messy URLs</h3>
-                    <p>Complex URLs, redirects and query strings are parsed and normalized, so links that break other proxies keep working here.</p>
+                    <p>Complex URLs, redirects and query strings are parsed and normalized, so those links keep working here.</p>
                 </div>
                 <div class="feature-card">
                     <h3>Cookies &amp; forms keep working</h3>
@@ -828,8 +828,8 @@ function serveRoot() {
         </div>
 
         <div class="limitations">
-            <p><strong>Status:</strong> Some advanced protocol extensions (ALPN/HSTS) are intentionally disabled, and HTTP/3 / QUIC are not supported yet. Most major websites work fine. Found a problem? Report it on GitHub: <a href="https://github.com/souta-lab/bunproxy">souta-lab/bunproxy</a></p>
-            <p lang="ja">BunProxy は無料の Web プロキシです。学校や職場でブロックされたサイトも、URL を貼るだけで開けます。登録不要・インストール不要。日本語の説明は GitHub の README を見てね。</p>
+            <p><strong>Status:</strong> Some advanced protocol extensions (ALPN/HSTS) are intentionally disabled, and HTTP/3 / QUIC are not supported yet. Many major websites work, though some sites actively block proxies. Found a problem? Report it on GitHub: <a href="https://github.com/souta-lab/bunproxy">souta-lab/bunproxy</a></p>
+            <p lang="ja">BunProxy は無料の Web プロキシです。学校や職場でブロックされたサイトも、URL を貼るだけで開ける場合があります。登録不要・インストール不要。日本語の説明は GitHub の README を見てね。</p>
         </div>
 
         <footer>
