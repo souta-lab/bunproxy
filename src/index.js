@@ -1315,6 +1315,17 @@ var index_default = {
     if (isBlockedTarget(targetUrl)) {
       return new Response("Blocked Target URL", { status: 403 });
     }
+    // CF Web Analytics beacon (auto-injected by this zone's edge into
+    // proxied pages, q-bunproxy-promo-0029) POSTs to /cdn-cgi/rum on the
+    // page origin; client proxify remaps that to the target origin
+    // (e.g. https://github.com/cdn-cgi/rum), which has no RUM endpoint
+    // (direct GET 404 / POST 422 measured 2026-12-11 q-0039; direct
+    // unproxied github.com sends no beacon at all). Analytics is
+    // fire-and-forget: answer 204 instead of forwarding a guaranteed
+    // 404. This does not restore RUM collection (the zone-root
+    // /cdn-cgi/rum also 404s for this Workers zone); it removes the
+    // spurious 404 from proxied pages.
+    try { if (new URL(targetUrl).pathname === "/cdn-cgi/rum") return new Response(null, { status: 204 }); } catch {}
     if ((req.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
       // Forward the upgrade upstream (client script rewrites WebSocket
       // URLs here with an https target). Keep Sec-WebSocket-Protocol for
