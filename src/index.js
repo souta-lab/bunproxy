@@ -421,6 +421,7 @@ function workerBootScript(bpv) {
   "return (/^https?:$/.test(loc.protocol)?\"\":loc.origin)+path+\"?__proxy_target__=\"+encodeURIComponent(abs.href)+stamp;" +
   "}catch(e){return s}};" +
   "if(typeof importScripts===\"function\"){var oi=importScripts;g.importScripts=function(){return oi.apply(null,[].map.call(arguments,px));};}" +
+  "g.__bpDynImport=function(u,o){var s=String(u);var t=/^(https?:)?\\/\\//i.test(s)||s.charAt(0)===\"/\"||s.indexOf(\"./\")===0||s.indexOf(\"../\")===0?px(s):s;return o!==undefined?import(t,o):import(t);};" +
   "if(typeof g.fetch===\"function\"){var of=g.fetch.bind(g);g.fetch=function(input,init){" +
   "if(typeof input===\"string\"||input instanceof URL)return of(px(input),init);" +
   "if(input&&typeof input.url===\"string\"){try{return of(new Request(px(input.url),input),init);}catch(e){}}" +
@@ -678,6 +679,22 @@ var ContentRewriter = class {
         importMapBuf = "";
       }
     });
+    // Inline script dynamic import (q-bunproxy-promo-0054): same seat as
+    // rewriteJs, but the import() lives in HTML text. Only JS/module
+    // scripts; importmap/JSON blocks keep their own handlers.
+    let inlineScriptType = "";
+    let inlineScriptBuf = "";
+    rewriter.on("script", {
+      element(el) { inlineScriptType = (el.getAttribute("type") || "").toLowerCase(); },
+      text(t) {
+        if (inlineScriptType && inlineScriptType !== "module" &&
+            !/javascript|ecmascript/.test(inlineScriptType)) return;
+        inlineScriptBuf += t.text;
+        if (!t.lastInTextNode) { t.remove(); return; }
+        t.replace(inlineScriptBuf.replace(/(?<![\w$.])import\s*\(/g, "__bpDynImport("), { html: true });
+        inlineScriptBuf = "";
+      }
+    });
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
@@ -733,6 +750,13 @@ var ContentRewriter = class {
     rewritten = rewritten.replace(/(?<![\w$.])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, (match, url) => {
       return isSpecifier(url) ? `import("${UrlManager.proxify(url, targetUrl)}")` : match;
     });
+    // Non-literal dynamic import (q-bunproxy-promo-0054: Pyodide console
+    // import(indexURL + "pyodide.mjs") went direct to jsDelivr and CSP
+    // blocked it, terminal never started). Route every remaining
+    // import( through the guard's __bpDynImport, which proxifies
+    // absolute/root/relative specifiers at runtime and passes bare
+    // specifiers (importmap) through untouched.
+    rewritten = rewritten.replace(/(?<![\w$.])import\s*\(/g, "__bpDynImport(");
     // Worker-realm guard + CSP backstop (q-bunproxy-promo-0050, see
     // workerBootScript). The CSP mirrors the HTML one; on a document
     // script response browsers ignore it, on a worker script it
@@ -1191,6 +1215,16 @@ var CLIENT_SCRIPT = `
         return origXhrSend.call(this, body);
     };
 
+    // Dynamic import routing (q-bunproxy-promo-0054): rewritten JS and
+    // inline scripts call __bpDynImport instead of import( so expression
+    // specifiers (import(indexURL + "pyodide.mjs")) proxify at runtime.
+    // Bare specifiers pass through for importmap resolution.
+    window.__bpDynImport = function(u, o) {
+        const s = String(u);
+        const t = (/^(https?:)?\/\//i.test(s) || s.charAt(0) === "/" ||
+            s.indexOf("./") === 0 || s.indexOf("../") === 0) ? proxify(s) : s;
+        return o !== undefined ? import(t, o) : import(t);
+    };
     // 3. sendBeacon (YouTube QoE stats ping: POST type=Ping, measured
     // 2026-12-10 q-bunproxy-promo-0026; fetch/XHR hooks never see it)
     if (navigator.sendBeacon) {
