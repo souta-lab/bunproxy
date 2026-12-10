@@ -358,6 +358,30 @@ var ContentRewriter = class {
     // blocked 2026-12-10 q-bunproxy-promo-0034, blob: already allowed).
     headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob: data:; img-src 'self' data: blob:; connect-src 'self' blob: data:");
     const buffer = await res.arrayBuffer();
+    // Seed bp_base from the HTML itself (q-bunproxy-promo-0042): root-level
+    // assets rewritten against the page origin (github.com/fallback-*.webp,
+    // *.module.css) 404 because the real files live in the bundle directory
+    // (github.githubassets.com/assets/). The fetch handler retries such
+    // 404s under bp_base, but that cookie was only set by JS/CSS responses
+    // and edge-cache hits strip Set-Cookie (q-0037), so it was often absent
+    // when the lazy assets fired. The HTML already names the bundle
+    // directory in its absolute script/css URLs; seed the cookie with the
+    // most frequent such directory before any subresource loads.
+    try {
+      const htmlText = new TextDecoder().decode(buffer);
+      const dirCounts = new Map();
+      for (const m of htmlText.matchAll(/https?:\/\/[^\s"'<>]+?\.(?:js|css|mjs)(?:\?[^\s"'<>]*)?/gi)) {
+        try {
+          const dir = new URL(".", m[0]).href;
+          const dp = new URL(dir).pathname;
+          if (dp === "/" || /\.(js|css|mjs)\//.test(dp)) continue;
+          dirCounts.set(dir, (dirCounts.get(dir) || 0) + 1);
+        } catch {}
+      }
+      let bestDir = "", bestCount = 0;
+      for (const [dir, count] of dirCounts) if (count > bestCount) { bestDir = dir; bestCount = count; }
+      if (bestDir) headers.append("Set-Cookie", `bp_base=${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
+    } catch {}
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
       element(el) {
@@ -458,7 +482,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-41&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261211-42&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -625,7 +649,38 @@ var CLIENT_SCRIPT = `
                     // AMD loader preload->script double proxify, q-0037) must
                     // resolve on the target origin as-is, not under bp_base again.
                     const bm = document.cookie.match(/(?:^|;\\s*)bp_base=([^;]+)/);
-                    const assetDir = lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
+                    let assetDir = lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
+                    if (!assetDir && /^\\/[^\\/]+\\.[a-z0-9]+$/i.test(self.pathname)) {
+                        // Learn the bundle directory from server-rewritten
+                        // script/link tags already in the DOM: their
+                        // __proxy_target__ values name the real asset dir
+                        // (github.githubassets.com/assets/), which neither
+                        // lastAssetDir (server-rewritten URLs early-return
+                        // above) nor a stripped bp_base cookie supplied
+                        // (q-bunproxy-promo-0042). Most frequent dir wins.
+                        try {
+                            const counts = {};
+                            const els = document.querySelectorAll("script[src], link[href]");
+                            for (let i = 0; i < els.length; i++) {
+                                const v = els[i].getAttribute("src") || els[i].getAttribute("href") || "";
+                                const ti = v.indexOf(CFG.PARAM + "=");
+                                if (ti < 0) continue;
+                                let t = decodeURIComponent(v.slice(ti + CFG.PARAM.length + 1).split("&")[0]);
+                                if (!/\\.(js|css|mjs)(\\?|$)/.test(t)) continue;
+                                const dir = new URL(".", t).href;
+                                const dp = new URL(dir).pathname;
+                                if (dp === "/" || /\\.(js|css|mjs)\\//.test(dp)) continue;
+                                counts[dir] = (counts[dir] || 0) + 1;
+                            }
+                            let best = "", bestN = 0;
+                            for (const d in counts) if (counts[d] > bestN) { best = d; bestN = counts[d]; }
+                            if (best) {
+                                assetDir = best;
+                                lastAssetDir = best;
+                                try { sessionStorage.setItem("bp_asset_dir", best); } catch(e) {}
+                            }
+                        } catch(e) {}
+                    }
                     if (/\\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) && self.pathname.lastIndexOf("/") > 0) {
                         lastAssetDir = base.origin + self.pathname.slice(0, self.pathname.lastIndexOf("/") + 1);
                         try { sessionStorage.setItem("bp_asset_dir", lastAssetDir); } catch(e) {}
@@ -1400,6 +1455,55 @@ var index_default = {
           if (!peek.includes("automated queries") && !peek.includes("<title>Sorry")) break;
           res = await fetch(targetUrl, upstreamReqInit);
         }
+      }
+      // Root-level asset re-resolution (q-bunproxy-promo-0042): a
+      // single-segment asset target (github.com/fallback-*.webp,
+      // github.com/34019.*.module.css, tile-gradient-*.webp,
+      // mona-smile-*.glb) was resolved against the page origin by
+      // server HTML rewriting or client proxify, but the file lives in
+      // the bundle directory (github.githubassets.com/assets/); the
+      // upstream 404s and, for module.css, the text/plain body then
+      // trips strict MIME checking (32 CSP refusals in probe39).
+      // On a GET/HEAD 404 for such a path only, retry once per
+      // candidate directory: the Referer embedded target's directory
+      // (importing module), then the bp_base cookie (seeded by HTML
+      // and JS/CSS responses). A legitimate root asset answers 200
+      // first and never reaches here; a legitimate 404 keeps its
+      // original response when every retry also fails.
+      if ((req.method === "GET" || req.method === "HEAD") && res.status === 404) {
+        try {
+          const tu = new URL(targetUrl);
+          const rootAsset = /^\/[^/]+\.(css|js|mjs|wasm|json|map|webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.exec(tu.pathname);
+          if (rootAsset) {
+            const candDirs = [];
+            try {
+              const ref = new URL(req.headers.get("Referer") || "");
+              const refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK);
+              if (refTarget) {
+                const d = new URL(".", refTarget).href;
+                if (new URL(d).pathname !== "/") candDirs.push(d);
+              }
+            } catch {}
+            const bm = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
+            if (bm) { try { candDirs.push(decodeURIComponent(bm[1])); } catch {} }
+            for (const dir of candDirs) {
+              let cand;
+              try { cand = new URL("." + tu.pathname + tu.search, dir).href; } catch { continue; }
+              if (cand === targetUrl || isBlockedTarget(cand)) continue;
+              const retryRes = await fetch(cand, {
+                method: req.method,
+                headers: HeaderManager.prepareRequest(req.headers, cand, req.url),
+                redirect: "manual"
+              });
+              const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
+              const ext = rootAsset[1].toLowerCase();
+              const typeOk = retryRes.status !== 404 && !ct.includes("text/html") &&
+                (ext !== "css" || ct.includes("text/css"));
+              if (typeOk) return ContentRewriter.transform(retryRes, cand);
+              try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
+            }
+          }
+        } catch {}
       }
       return ContentRewriter.transform(res, targetUrl);
     } catch (e) {
