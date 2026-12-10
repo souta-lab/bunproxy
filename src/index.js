@@ -366,7 +366,12 @@ var HeaderManager = class {
 // target (relative and root-absolute alike) and re-proxified with bpv
 // stamped on JS/CSS. A proxy-origin path the worker constructed itself
 // (Squoosh: new URL("/c/<codec>.wasm", moduleUri)) is read as the
-// upstream path it names. Non-literal dynamic import() cannot be
+// upstream path it names -- except a single-segment root path, which
+// is how a loader resolving against the /proxy module URL loses the
+// asset directory (Squoosh AMD: /util-<hash>.js for /c/util-<hash>.js);
+// those stay root-relative so the q-0049 redirect recovery re-roots
+// them under bp_base and stamps the explicit target. Non-literal
+// dynamic import() cannot be
 // wrapped; the CSP header rewriteJs adds to JS responses is the
 // backstop there (CSP on a page script response is ignored; on a
 // worker script it governs the worker realm).
@@ -385,6 +390,7 @@ function workerBootScript(bpv) {
   "try{var abs;" +
   "if(/^https?:\\/\\//i.test(s)){abs=new URL(s);" +
   "if(abs.origin===loc.origin){if(abs.pathname===\"/proxy\"||abs.pathname.indexOf(\"/proxy/\")===0)return s;" +
+  "if(/^\\/[^\\/]+$/.test(abs.pathname))return abs.pathname+abs.search;" +
   "abs=new URL(abs.pathname+abs.search,base);}}" +
   "else if(s.indexOf(\"//\")===0){abs=new URL(base.protocol+s);}" +
   "else{abs=new URL(s,base);}" +
