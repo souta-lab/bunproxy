@@ -444,7 +444,7 @@ var ContentRewriter = class {
   static {
     __name(this, "ContentRewriter");
   }
-  static async transform(res, targetUrl, bpv) {
+  static async transform(res, targetUrl, bpv, isTopDoc = false) {
     // Redirect rewrite: with redirect:"manual" the upstream 3xx used to be
     // passed through untouched, so the browser followed Location OUTSIDE
     // the proxy (google.com/sorry, googlevideo, m->desktop, ...). Rewrite
@@ -476,7 +476,7 @@ var ContentRewriter = class {
       } catch { /* fall through to passthrough */ }
     }
     if (contentType.includes("text/html")) {
-      return this.rewriteHtml(res, targetUrl);
+      return this.rewriteHtml(res, targetUrl, isTopDoc);
     } else if (contentType.includes("text/css") || contentType.includes("javascript") || contentType.includes("x-javascript")) {
       const out = contentType.includes("text/css") ? await this.rewriteCss(res, targetUrl, bpv) : await this.rewriteJs(res, targetUrl, bpv);
       // Remember the asset directory so root-level chunk requests with
@@ -497,7 +497,7 @@ var ContentRewriter = class {
     const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
     return new Response(res.body, { status: res.status, headers });
   }
-  static async rewriteHtml(res, targetUrl) {
+  static async rewriteHtml(res, targetUrl, isTopDoc = false) {
     const { headers, initCookies } = HeaderManager.prepareResponse(res.headers, res.status, "no-store");
     // Block direct script/connect leaks that rewriting cannot reach, notably
     // the Cloudflare Web Analytics beacon auto-injected by the edge AFTER
@@ -525,7 +525,7 @@ var ContentRewriter = class {
     // directory in its absolute script/css URLs; seed the cookie with the
     // most frequent such directory before any subresource loads.
     try {
-      const htmlText = new TextDecoder().decode(buffer);
+      const htmlText = isTopDoc ? new TextDecoder().decode(buffer) : "";
       const dirCounts = new Map();
       for (const m of htmlText.matchAll(/https?:\/\/[^\s"'<>]+?\.(?:js|css|mjs)(?:\?[^\s"'<>]*)?/gi)) {
         try {
@@ -547,7 +547,7 @@ var ContentRewriter = class {
     // only for navigation requests (or an exact pathname match), so
     // asset fallback heuristics are untouched.
     try {
-      headers.append("Set-Cookie", `bp_page=${encodeURIComponent(targetUrl)}; Path=/; SameSite=Lax`);
+      if (isTopDoc) headers.append("Set-Cookie", `bp_page=${encodeURIComponent(targetUrl)}; Path=/; SameSite=Lax`);
     } catch {}
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
@@ -1861,6 +1861,12 @@ var index_default = {
     if (url.pathname === "/favicon.ico") return new Response(null, { status: 204 });
     if (url.pathname === CONFIG.PATH_SCRIPT) return serveOverride(req);
     let targetUrl = UrlManager.resolveTarget(url, req);
+    // Top-level document = the only response allowed to name bp_page /
+    // seed bp_base (q-bunproxy-promo-0055). Sec-Fetch-Dest is "iframe"
+    // for subframes and "empty" for fetch/XHR HTML; absent headers
+    // (non-browser clients) keep the legacy behaviour.
+    const secDest = req.headers.get("Sec-Fetch-Dest");
+    const isTopDoc = !secDest || secDest === "document";
     if (!targetUrl) {
       return new Response("Invalid or Missing Target URL", { status: 400 });
     }
@@ -1987,7 +1993,7 @@ var index_default = {
               headers: HeaderManager.prepareRequest(req.headers, embedUrl, req.url),
               redirect: "manual"
             });
-            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl, url.searchParams.get(CONFIG.PARAM_BPV));
+            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc);
           }
         }
       }
@@ -2052,7 +2058,7 @@ var index_default = {
           }
         } catch {}
       }
-      return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV));
+      return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc);
     } catch (e) {
       return new Response(`Proxy Error: ${String(e)}`, { status: 502 });
     }
