@@ -457,7 +457,21 @@ var ContentRewriter = class {
     });
     const stripHandler = {
       element(el) {
-        CONFIG.STRIP_ATTRS.forEach((attr) => el.removeAttribute(attr));
+        el.removeAttribute("integrity");
+        // Preload credentials (q-bunproxy-promo-0049): stripping
+        // crossorigin from <link rel=preload/modulepreload> made the
+        // preload fetch use same-origin credentials while the actual
+        // script/module/font fetch is CORS-anonymous, so the browser
+        // discarded the preload and fetched twice (GitHub script+font
+        // warnings, measured 2026-12-11). The proxified URL is
+        // same-origin and responses carry ACAO:*, so pinning
+        // crossorigin="anonymous" on preloads matches the real fetch
+        // without the use-credentials + ACAO:* invalid combination
+        // that stripping protects script/link tags from.
+        const rel = (el.getAttribute("rel") || "").toLowerCase().split(/\s+/);
+        if (rel.includes("preload") || rel.includes("modulepreload"))
+          el.setAttribute("crossorigin", "anonymous");
+        else el.removeAttribute("crossorigin");
       }
     };
     // Server-side rewrite of resource URLs (fix for Wikipedia CSS).
@@ -965,7 +979,11 @@ var CLIENT_SCRIPT = `
         }
         if (URL_ATTRS[n]) value = proxify(value);
         else if (n === "srcset") value = proxifySrcset(value);
-        return origSetAttribute.call(this, name, value);
+        const r = origSetAttribute.call(this, name, value);
+        if (this.tagName === "LINK" && (n === "rel" || n === "crossorigin") &&
+            /(^|\s)(module)?preload(\s|$)/.test(this.rel || ""))
+            origSetAttribute.call(this, "crossorigin", "anonymous");
+        return r;
     };
     // document.currentScript.src must report the pre-proxify URL (see
     // bpOrigSrc above) or AMD module registration keys mismatch.
@@ -1019,7 +1037,12 @@ var CLIENT_SCRIPT = `
     }
     function processElement(node) {
         if (node.hasAttribute("integrity")) node.removeAttribute("integrity");
-        if (node.hasAttribute("crossorigin")) node.removeAttribute("crossorigin");
+        // Mirror the server preload rule (q-bunproxy-promo-0049):
+        // preload/modulepreload links keep crossorigin="anonymous" so
+        // their credentials mode matches the script/module/font fetch.
+        if (node.tagName === "LINK" && /(^|\s)(module)?preload(\s|$)/.test(node.rel || ""))
+            origSetAttribute.call(node, "crossorigin", "anonymous");
+        else if (node.hasAttribute("crossorigin")) node.removeAttribute("crossorigin");
         ATTRS.forEach(a => {
             if (node.hasAttribute(a)) {
                 const val = node.getAttribute(a);
@@ -1553,6 +1576,31 @@ var index_default = {
     }
     if (!(await proxyRateLimit(req, env))) {
       return new Response("Too Many Requests - please wait a minute and try again.", { status: 429, headers: { "Retry-After": "60" } });
+    }
+    // Root-resolved chunk redirect (q-bunproxy-promo-0049): webpack
+    // chunks loaded via dynamic import() resolve against
+    // import.meta.url (/proxy?__proxy_target__=...), landing on the
+    // proxy root (/wp-runtime-<hash>.js) with no target param and no
+    // bpv -- DOM hooks cannot intercept import(), so 45/110 GitHub
+    // JS/CSS requests arrived unstamped and, conditional headers
+    // being stripped, re-downloaded in full on every load
+    // (private,no-cache). resolveTarget already recovered the real
+    // target from Referer/bp_base; redirect to the stamped
+    // explicit-target URL so the body caches immutable under a
+    // bpv-versioned, target-specific key (the root URL alone would
+    // also collide across sites). The redirect itself is no-store:
+    // caching it would pin an old bpv Location whose immutable body
+    // could then serve a stale rewrite after a deploy.
+    if ((req.method === "GET" || req.method === "HEAD") &&
+        !url.searchParams.get(CONFIG.PARAM_TARGET) &&
+        !url.searchParams.get(CONFIG.PARAM_FALLBACK) &&
+        !url.pathname.startsWith(CONFIG.PATH_PROXY) &&
+        /\.(js|mjs|css)$/i.test(url.pathname)) {
+      return new Response(null, { status: 302, headers: {
+        Location: UrlManager.wrap(targetUrl),
+        "Cache-Control": "no-store",
+        Vary: "Referer, Cookie"
+      }});
     }
     const upstreamReqInit = {
       method: req.method,
