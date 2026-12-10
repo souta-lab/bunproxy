@@ -16,6 +16,14 @@ var CONFIG = {
   // Attributes to strip for integrity
   STRIP_ATTRS: ["integrity", "crossorigin"]
 };
+function bpPathHash(pathname) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < pathname.length; i++) {
+    h ^= pathname.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return ("0000000" + h.toString(16)).slice(-8);
+}
 var UrlManager = class {
   static {
     __name(this, "UrlManager");
@@ -77,6 +85,20 @@ var UrlManager = class {
       // Non-navigation asset requests keep the Referer/bp_base
       // recovery below, so chunk resolution cannot be hijacked by a
       // stale bp_page from another tab.
+      try {
+        const isNavReq = request.headers.get("Sec-Fetch-Dest") === "document" ||
+          request.headers.get("Sec-Fetch-Mode") === "navigate";
+        if (isNavReq) {
+          const cookieHeader = request.headers.get("Cookie") || "";
+          const pathCookie = "bp_p_" + bpPathHash(reqUrl.pathname) + "=";
+          const at = cookieHeader.indexOf(pathCookie);
+          if (at >= 0 && (at === 0 || cookieHeader[at - 1] === " " || cookieHeader[at - 1] === ";")) {
+            const origin = decodeURIComponent(cookieHeader.slice(at + pathCookie.length).split(";")[0]);
+            return new URL(origin).origin + reqUrl.pathname + reqUrl.search;
+          }
+        }
+      } catch {
+      }
       try {
         const pm = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_page=([^;]+)/);
         if (pm) {
@@ -548,7 +570,13 @@ var ContentRewriter = class {
     // only for navigation requests (or an exact pathname match), so
     // asset fallback heuristics are untouched.
     try {
-      if (isTopDoc) headers.append("Set-Cookie", `bp_page=${encodeURIComponent(targetUrl)}; Path=/; SameSite=Lax`);
+      if (isTopDoc) {
+        headers.append("Set-Cookie", `bp_page=${encodeURIComponent(targetUrl)}; Path=/; SameSite=Lax`);
+        const pageUrl = new URL(targetUrl);
+        if (pageUrl.pathname !== "/" && pageUrl.pathname.length <= 512 &&
+            !/[;,\s]/.test(pageUrl.pathname))
+          headers.append("Set-Cookie", `bp_p_${bpPathHash(pageUrl.pathname)}=${encodeURIComponent(pageUrl.origin)}; Path=${pageUrl.pathname}; SameSite=Lax`);
+      }
     } catch {}
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
@@ -839,6 +867,21 @@ var CLIENT_SCRIPT = `
     // that part cannot be virtualized without breaking same-origin
     // resource loading, and origin-built API URLs are already remapped
     // by proxify.
+    function bpPathHash(p) {
+        let h = 0x811c9dc5;
+        for (let i = 0; i < p.length; i++) { h ^= p.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+        return ("0000000" + h.toString(16)).slice(-8);
+    }
+    function bpPageCookie() {
+        try {
+            if (!currentTarget) return;
+            const p = window.location.pathname;
+            if (p === "/" || p === CFG.PROXY_PATH || p.startsWith(CFG.PROXY_PATH + "/")) return;
+            if (p.length > 512 || p.indexOf(";") >= 0 || p.indexOf(",") >= 0 || p.indexOf(" ") >= 0) return;
+            document.cookie = "bp_p_" + bpPathHash(p) + "=" +
+                encodeURIComponent(new URL(currentTarget).origin) + "; Path=" + p + "; SameSite=Lax";
+        } catch(e) {}
+    }
     function bpVirtualUrl(u) {
         try {
             const t = new URL(u);
@@ -851,7 +894,7 @@ var CLIENT_SCRIPT = `
             (window.location.pathname === CFG.PROXY_PATH ||
              window.location.pathname.startsWith(CFG.PROXY_PATH + "/"))) {
             const v = bpVirtualUrl(currentTarget);
-            if (v) history.replaceState(history.state, "", v);
+            if (v) { history.replaceState(history.state, "", v); bpPageCookie(); }
         }
     } catch(e) {}
     // History hooks: an SPA router pushing its own absolute upstream
@@ -896,10 +939,14 @@ var CLIENT_SCRIPT = `
             return url;
         };
         history.pushState = function(state, title, url) {
-            return origPushState(state, title, bpHistUrl(url));
+            const r = origPushState(state, title, bpHistUrl(url));
+            bpPageCookie();
+            return r;
         };
         history.replaceState = function(state, title, url) {
-            return origReplaceState(state, title, bpHistUrl(url));
+            const r = origReplaceState(state, title, bpHistUrl(url));
+            bpPageCookie();
+            return r;
         };
     } catch(e) {}
 
@@ -1307,6 +1354,20 @@ var CLIENT_SCRIPT = `
             }
         } catch(e) {}
         return proxify(url);
+    }
+    if (window.FontFace) {
+        const OrigFontFace = window.FontFace;
+        window.FontFace = function(family, source, descriptors) {
+            try {
+                if (typeof source === "string" && source.indexOf("url(") >= 0) {
+                    source = source.replace(/url\\(\\s*(['"]?)([^'")]+)\\1\\s*\\)/g, function(m, q, u) {
+                        return "url(" + proxify(u.trim()) + ")";
+                    });
+                }
+            } catch(e) {}
+            return new OrigFontFace(family, source, descriptors);
+        };
+        window.FontFace.prototype = OrigFontFace.prototype;
     }
     if (window.Worker) {
         const OrigWorker = window.Worker;
