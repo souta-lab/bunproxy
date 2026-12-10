@@ -159,6 +159,9 @@ var UrlManager = class {
   /** Rewrites a resource URL (CSS/JS import) to be proxied. */
   static proxify(resource, baseUrl) {
     if (!resource) return "";
+    resource = String(resource).trim()
+      .replace(/^(&quot;|&#0*34;|&#x0*22;|["'])+/i, "")
+      .replace(/(&quot;|&#0*34;|&#x0*22;|["'])+$/i, "");
     if (/^(#|javascript:|data:|blob:|about:|mailto:|tel:)/i.test(resource)) return resource;
     try {
       if (resource.startsWith("http")) return this.wrap(resource);
@@ -389,7 +392,7 @@ var ContentRewriter = class {
       element(el) {
         const style = el.getAttribute("style");
         if (style && style.includes("url(")) {
-          el.setAttribute("style", style.replace(/url\(['"]?([^'")\s]+)['"]?\)/g, (_, u) => {
+          el.setAttribute("style", style.replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (_, u) => {
             if (/^(data:|blob:)/i.test(u)) return `url("${u}")`;
             return `url("${UrlManager.proxify(decodeEntities(u), targetUrl)}")`;
           }));
@@ -406,7 +409,7 @@ var ContentRewriter = class {
       text(t) {
         styleBuf += t.text;
         if (t.lastInTextNode) {
-          t.replace(styleBuf.replace(/url\(['"]?([^'")\s]+)['"]?\)/g, (_, u) =>
+          t.replace(styleBuf.replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (_, u) =>
             /^(data:|blob:)/i.test(u) ? `url("${u}")` : `url("${UrlManager.proxify(decodeEntities(u), targetUrl)}")`), { html: true });
           styleBuf = "";
         } else t.remove();
@@ -440,7 +443,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-32&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-36&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -467,7 +470,7 @@ var ContentRewriter = class {
   }
   static async rewriteCss(res, targetUrl) {
     const text = await res.text();
-    const rewritten = text.replace(/url\(['"]?([^'")\s]+)['"]?\)/g, (_, url) => {
+    const rewritten = text.replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (_, url) => {
       return `url("${UrlManager.proxify(url, targetUrl)}")`;
     });
     const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
@@ -552,7 +555,7 @@ var CLIENT_SCRIPT = `
     const SKIP_RE = /^\\s*(?:#|javascript:|data:|blob:|about:|mailto:|tel:|sms:|view-source:|chrome(?:-extension)?:)/i;
     function proxify(input) {
         if (input == null || !currentTarget) return input;
-        const url = String(input);
+        const url = String(input).trim().replace(/^["']+/, "").replace(/["']+$/, "");
         if (!url || SKIP_RE.test(url)) return input;
         if (url.includes(CFG.PROXY_PATH + "?" + CFG.PARAM)) return input;
         try { if (new URL(url, window.location.href).pathname.startsWith(CFG.PROXY_PATH + "/")) return input; } catch(e) {}
@@ -571,7 +574,8 @@ var CLIENT_SCRIPT = `
                     // that load them, often on a CDN origin, not the page
                     // origin; bp_base cookie carries that directory.
                     const bm = document.cookie.match(/(?:^|;\s*)bp_base=([^;]+)/);
-                    if (bm && /\.(css|js|mjs|wasm|json|map)$/.test(self.pathname)) {
+                    if (bm && (/\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
+                        (/^\/[^\/]+\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav)$/i.test(self.pathname)))) {
                         try { absolute = new URL("." + self.pathname, decodeURIComponent(bm[1])).href + self.search + self.hash; }
                         catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
                     } else absolute = base.origin + self.pathname + self.search + self.hash;
@@ -773,6 +777,11 @@ var CLIENT_SCRIPT = `
             const p = proxifySrcset(val);
             if (val !== p) origSetAttribute.call(node, "srcset", p);
         }
+        if (node.tagName === "STYLE" && node.textContent && node.textContent.includes("url(")) {
+             const val = node.textContent;
+             const p = rewriteCssUrls(val);
+             if (p !== val) node.textContent = p;
+        }
         if (node.hasAttribute("style")) {
              const val = node.getAttribute("style");
              if (val.includes("url(")) {
@@ -785,6 +794,28 @@ var CLIENT_SCRIPT = `
         }
     }
     
+    function rewriteCssUrls(css) {
+        return String(css).replace(/url\\(\\s*['"]?([^'")\\s]+)['"]?\\s*\\)/g,
+            (_, u) => "url('" + proxify(u) + "')");
+    }
+    try {
+        const proto = window.CSSStyleSheet && CSSStyleSheet.prototype;
+        if (proto) {
+            const origInsert = proto.insertRule;
+            proto.insertRule = function(rule, index) {
+                return origInsert.call(this, rewriteCssUrls(rule), index);
+            };
+            if (proto.replaceSync) {
+                const origRS = proto.replaceSync;
+                proto.replaceSync = function(text) { return origRS.call(this, rewriteCssUrls(text)); };
+            }
+            if (proto.replace) {
+                const origR = proto.replace;
+                proto.replace = function(text) { return origR.call(this, rewriteCssUrls(text)); };
+            }
+        }
+    } catch(e) {}
+
     new MutationObserver(ms => {
         ms.forEach(m => {
             if (m.type === "attributes") processNode(m.target);
