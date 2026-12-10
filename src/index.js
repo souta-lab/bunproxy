@@ -311,8 +311,13 @@ var HeaderManager = class {
         cleaned.set("Cache-Control", "no-store");
       } else if (cacheClass === "asset") {
         const upstreamCc = (headers.get("Cache-Control") || "").toLowerCase();
+        // NOTE: this zone's edge caches even "private" responses
+        // (CF-Cache-Status: HIT measured 2026-12-11 q-0040, bp_base
+        // Set-Cookie still delivered on those hits), so a year-long
+        // max-age would pin a stale rewrite at the edge; bound the
+        // stale window to an hour while keeping browser caching.
         cleaned.set("Cache-Control", upstreamCc.includes("immutable")
-          ? "private, max-age=31536000, immutable"
+          ? "private, max-age=3600, immutable"
           : "private, no-cache, must-revalidate");
       }
     } else if (rawCookies.length > 0) {
