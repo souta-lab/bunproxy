@@ -335,7 +335,10 @@ var ContentRewriter = class {
     // rewrites WebSocket URLs to this origin and the Worker forwards the
     // upgrade, so 'self' suffices. img-src 'self' closes direct icon/img
     // leaks rewriting cannot reach (manifest icons, see transform).
-    headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob:; img-src 'self' data: blob:; connect-src 'self' blob: data:");
+    // worker-src data: : data: workers have no network and worker fetch
+    // inherits this CSP, so allowing them cannot leak direct (measured
+    // blocked 2026-12-10 q-bunproxy-promo-0034, blob: already allowed).
+    headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob: data:; img-src 'self' data: blob:; connect-src 'self' blob: data:");
     const buffer = await res.arrayBuffer();
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
