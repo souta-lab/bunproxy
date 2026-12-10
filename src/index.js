@@ -1066,6 +1066,10 @@ var index_default = {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname === "/") return serveRoot();
+    // Browsers request /favicon.ico on the proxy origin for proxied pages
+    // whose icon links were dropped/rewritten; answer 204 instead of a
+    // proxy-target 400 (measured 2026-12-10 q-bunproxy-promo-0029).
+    if (url.pathname === "/favicon.ico") return new Response(null, { status: 204 });
     if (url.pathname === CONFIG.PATH_SCRIPT) {
       return new Response(CLIENT_SCRIPT, {
         headers: { "Content-Type": "application/javascript", "Cache-Control": "public, max-age=3600" }
