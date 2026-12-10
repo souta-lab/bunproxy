@@ -449,6 +449,13 @@ function workerBootScript(bpv) {
   "var target=g.__bpBaseOverride||new URLSearchParams(loc.search).get(\"__proxy_target__\");if(!target)return;" +
   "if(!/^https?:$/.test(loc.protocol)&&!g.__bpBaseOverride)return;" +
   "var base;try{base=new URL(target)}catch(e){return}g.__bpWorkerBoot=1;" +
+  // BC suffix must be the PAGE origin, not the worker script origin:
+  // a CDN-hosted worker script would otherwise suffix with the CDN
+  // origin and split-brain from the page realm (pi review q-0061).
+  // Page passes its origin via __bpBaseOverride (blob workers) or
+  // __bp_page_origin (proxified script workers, set in bpWorkerUrl
+  // and propagated to nested workers in wrapCtor below).
+  "var po;try{po=g.__bpBaseOverride?new URL(g.__bpBaseOverride).origin:(new URLSearchParams(loc.search).get(\"__bp_page_origin\")||base.origin)}catch(e){po=base.origin}g.__bpPageOrigin=po;" +
   "var BPV=g.__bpBpv;" +
   "var px=function(u){if(u==null)return u;var s=String(u);" +
   "if(/^(data:|blob:|about:|javascript:)/i.test(s))return s;" +
@@ -472,8 +479,9 @@ function workerBootScript(bpv) {
   "if(typeof g.XMLHttpRequest===\"function\"){var ox=g.XMLHttpRequest.prototype.open;" +
   "g.XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return ox.apply(this,arguments);};}" +
   "var wrapCtor=function(name){var O=g[name];if(typeof O!==\"function\")return;" +
-  "var W=function(u,o){return o!==undefined?new O(px(u),o):new O(px(u));};W.prototype=O.prototype;g[name]=W;};" +
+  "var W=function(u,o){var wu=px(u);if((name===\"Worker\"||name===\"SharedWorker\")&&typeof wu===\"string\"&&wu.indexOf(\"/proxy\")>=0&&wu.indexOf(\"__bp_page_origin=\")<0)wu+=(wu.indexOf(\"?\")>=0?\"&\":\"?\")+\"__bp_page_origin=\"+encodeURIComponent(po);return o!==undefined?new O(wu,o):new O(wu);};W.prototype=O.prototype;g[name]=W;};" +
   "wrapCtor(\"Worker\");wrapCtor(\"SharedWorker\");wrapCtor(\"EventSource\");" +
+  "if(typeof g.BroadcastChannel===\"function\"){var obc=g.BroadcastChannel;var BC=function(n){return new obc(String(n)+\"@\"+po);};BC.prototype=obc.prototype;g.BroadcastChannel=BC;}" +
   "if(typeof g.WebSocket===\"function\"){var ow=g.WebSocket;var WS=function(u,pr){var s=String(u);" +
   "try{var abs=new URL(s,base);if(/^wss?:$/.test(abs.protocol)&&abs.host!==loc.host){" +
   "var http=(abs.protocol===\"wss:\"?\"https:\":\"http:\")+\"//\"+abs.host+abs.pathname+abs.search;" +
@@ -796,7 +804,10 @@ var ContentRewriter = class {
     const rewritten = text
       .replace(/@import\s+(['"])([^'"]+)\1/g, (_, q, url) => `@import "${UrlManager.proxify(url, targetUrl)}"`)
       .replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (_, url) => {
-        return `url("${UrlManager.proxify(url, targetUrl)}")`;
+        // CSS-escaped URLs (https\:\\/\\/host\\.example\\/x.woff) must
+        // be unescaped first or proxify resolves them as relative paths
+        // against the page origin (q-bunproxy-promo-0059, vscode seti).
+        return `url("${UrlManager.proxify(url.replace(/\\(.)/g, "$1"), targetUrl)}")`;
       });
     const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv);
     return new Response(rewritten, { status: res.status, headers });
@@ -1007,15 +1018,47 @@ var CLIENT_SCRIPT = `
     if (navigator.serviceWorker) {
         navigator.serviceWorker.getRegistrations().then(r => r.forEach(reg => reg.unregister()));
         try {
+            // active must look activated, not null: vscode.dev checks
+            // registration state after register() and threw "Unnexpected
+            // service worker state" on the null-active fake (measured
+            // q-bunproxy-promo-0057/0059). postMessage is a sink -- code
+            // that handshakes with its SW gets silence, which is the
+            // same contract as the offline features already being dead.
+            const fakeActive = {
+                state: "activated",
+                scriptURL: window.location.origin + "/sw.js",
+                addEventListener: function() {},
+                removeEventListener: function() {},
+                postMessage: function() {}
+            };
             const fakeReg = {
                 scope: window.location.origin + "/",
-                installing: null, waiting: null, active: null,
+                installing: null, waiting: null, active: fakeActive,
+                navigationPreload: {
+                    enabled: false,
+                    enable: function() { return Promise.resolve(); },
+                    disable: function() { return Promise.resolve(); },
+                    setHeaderValue: function() { return Promise.resolve(); },
+                    getState: function() { return Promise.resolve({ enabled: false }); }
+                },
+                updateViaCache: "all",
                 unregister: function() { return Promise.resolve(true); },
-                update: function() { return Promise.resolve(); },
+                update: function() { return Promise.resolve(fakeReg); },
+                getNotifications: function() { return Promise.resolve([]); },
                 addEventListener: function() {},
                 removeEventListener: function() {}
             };
-            navigator.serviceWorker.register = function() {
+            navigator.serviceWorker.register = function(url) {
+                try { if (url) fakeActive.scriptURL = new URL(String(url), window.location.href).href; } catch(e) {}
+                return Promise.resolve(fakeReg);
+            };
+            // getRegistration must agree with register()/ready: code
+            // that only looks up an existing registration (push,
+            // update checks) otherwise gets undefined and throws on
+            // .active, or re-registers in a loop. getRegistrations
+            // deliberately stays real -- the unregister sweep above
+            // needs the actual leftover registrations.
+            navigator.serviceWorker.getRegistration = function() {
                 return Promise.resolve(fakeReg);
             };
             // ready would otherwise never resolve with no real SW.
@@ -1394,7 +1437,14 @@ var CLIENT_SCRIPT = `
                 return origCreateObjectURL(new OrigBlob([pre].concat(rec.parts), rec.opts));
             }
         } catch(e) {}
-        return proxify(url);
+        const p = proxify(url);
+        try {
+            if (currentTarget && typeof p === "string" && p.indexOf("/proxy") >= 0 &&
+                p.indexOf("__bp_page_origin=") < 0)
+                return p + (p.indexOf("?") >= 0 ? "&" : "?") +
+                    "__bp_page_origin=" + encodeURIComponent(new URL(currentTarget).origin);
+        } catch(e) {}
+        return p;
     }
     if (window.FontFace) {
         const OrigFontFace = window.FontFace;
@@ -1409,6 +1459,24 @@ var CLIENT_SCRIPT = `
             return new OrigFontFace(family, source, descriptors);
         };
         window.FontFace.prototype = OrigFontFace.prototype;
+    }
+    // BroadcastChannel names are origin-scoped, and every proxied site
+    // shares the proxy origin: a channel named e.g. "pp-tabs" receives
+    // posts from any other proxied tab/site using the same name
+    // (Photopea's tab-recovery channel threw reading 'id' of an
+    // undefined registry entry, q-bunproxy-promo-0057/0059). Suffix
+    // the target origin so same-site tabs still meet (both sides get
+    // the same suffix) and other sites cannot. Worker realm gets the
+    // same suffix in workerBootScript.
+    if (window.BroadcastChannel && currentTarget) {
+        try {
+            const OrigBC = window.BroadcastChannel;
+            const bcSuffix = "@" + new URL(currentTarget).origin;
+            window.BroadcastChannel = function(name) {
+                return new OrigBC(String(name) + bcSuffix);
+            };
+            window.BroadcastChannel.prototype = OrigBC.prototype;
+        } catch(e) {}
     }
     if (window.Worker) {
         const OrigWorker = window.Worker;
@@ -1584,7 +1652,7 @@ var CLIENT_SCRIPT = `
         if (node.hasAttribute("style")) {
              const val = node.getAttribute("style");
              if (val.includes("url(")) {
-                 const p = val.replace(/url\\(['"]?(.+?)['"]?\\)/g, (_, u) => "url('"+proxify(u)+"')");
+                 const p = val.replace(/url\\(['"]?(.+?)['"]?\\)/g, (_, u) => "url('"+proxify(u.replace(/\\(.)/g, "$1"))+"')");
                  // Only write on change: an unconditional setAttribute
                  // re-triggers this observer forever and starves the main
                  // thread (watch page hang, measured 2026-12-10).
@@ -1594,8 +1662,15 @@ var CLIENT_SCRIPT = `
     }
     
     function rewriteCssUrls(css) {
+        // CSS-escape form (vscode.dev icon theme sets style textContent
+        // with url('https\:\\/\\/main\\.vscode-cdn\\.net\\/...seti\\.woff'),
+        // q-bunproxy-promo-0059): the browser unescapes that to the CDN
+        // URL, but proxify saw a backslash-mangled relative path and
+        // resolved it against the page origin, producing a nonsense
+        // target; the site then re-set the escaped text and the font
+        // went direct into a CORS wall. Unescape before proxifying.
         return String(css).replace(/url\\(\\s*['"]?([^'")\\s]+)['"]?\\s*\\)/g,
-            (_, u) => "url('" + proxify(u) + "')");
+            (_, u) => "url('" + proxify(u.replace(/\\(.)/g, "$1")) + "')");
     }
     try {
         const proto = window.CSSStyleSheet && CSSStyleSheet.prototype;
@@ -1618,9 +1693,21 @@ var CLIENT_SCRIPT = `
     new MutationObserver(ms => {
         ms.forEach(m => {
             if (m.type === "attributes") processNode(m.target);
-            else m.addedNodes.forEach(processNode);
+            else if (m.type === "characterData") {
+                // style.textContent = css on an existing element (vscode
+                // icon theme re-set, q-0059) surfaces only here and as a
+                // text-node childList change below; processNode alone
+                // returns early on nodeType !== 1.
+                const p = m.target.parentElement;
+                if (p && p.tagName === "STYLE") processNode(p);
+            }
+            else m.addedNodes.forEach(n => {
+                if (n.nodeType === 3 && n.parentElement && n.parentElement.tagName === "STYLE")
+                    processNode(n.parentElement);
+                else processNode(n);
+            });
         });
-    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: [...ATTRS, "srcset", "style"] });
+    }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: [...ATTRS, "srcset", "style"] });
     
     console.log("[Proxy] Loaded");
 })();
@@ -2189,6 +2276,22 @@ var index_default = {
           res = await fetch(targetUrl, upstreamReqInit);
         }
       }
+      // Burst-throttle 403 retry (q-bunproxy-promo-0059): vscode.dev
+      // fires ~32 extension-list fetches at startup; through the
+      // Worker egress every one answered 403 text/html, while the
+      // identical request seconds later (in-page refetch, curl, and
+      // proxied curl) answered 200 -- upstream per-IP burst throttling
+      // of the shared egress, not Origin/Referer (all header variants
+      // measured 200 singly). One delayed retry for GET subresources
+      // only; document navigations and real 403s keep their response
+      // when the retry also fails.
+      if (req.method === "GET" && res.status === 403 &&
+          (res.headers.get("Content-Type") || "").includes("text/html") &&
+          !/^(document|iframe|frame)$/.test(req.headers.get("Sec-Fetch-Dest") || "")) {
+        try { if (res.body) await res.body.cancel(); } catch {}
+        await new Promise(r => setTimeout(r, 500));
+        res = await fetch(targetUrl, upstreamReqInit);
+      }
       // Root-level asset re-resolution (q-bunproxy-promo-0042): a
       // single-segment asset target (github.com/fallback-*.webp,
       // github.com/34019.*.module.css, tile-gradient-*.webp,
@@ -2203,6 +2306,53 @@ var index_default = {
       // and JS/CSS responses). A legitimate root asset answers 200
       // first and never reaches here; a legitimate 404 keeps its
       // original response when every retry also fails.
+      // SPA-fallback asset recovery (q-bunproxy-promo-0059): a deep
+      // .js/.css path on the page origin answered 200 text/html (the
+      // SPA shell) instead of the asset -- vscode.dev/static/.../
+      // layout.contribution.linux.js, whose real home is the CDN
+      // origin in bp_base with the /static prefix dropped; upstream
+      // relies on its service worker to paper over this, and the fake
+      // SW cannot. Same candidate directories as the root-asset retry
+      // below, joined with the full path and with the first segment
+      // dropped; a candidate wins only on a non-HTML response.
+      if ((req.method === "GET" || req.method === "HEAD") && res.status === 200 &&
+          (res.headers.get("Content-Type") || "").includes("text/html") &&
+          /^(script|style|worker|)$/.test(req.headers.get("Sec-Fetch-Dest") || "")) {
+        try {
+          const tu = new URL(targetUrl);
+          if (/\.(css|js|mjs)$/i.test(tu.pathname) && tu.pathname.lastIndexOf("/") > 0) {
+            const dirs = [];
+            const bom2 = (req.headers.get("Cookie") || "").match(new RegExp("(?:^|;\\s*)bp_b_" + bpPathHash(tu.origin) + "=([^;]+)"));
+            if (bom2) { try { dirs.push(decodeURIComponent(bom2[1])); } catch {} }
+            const bm2 = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
+            if (bm2) { try { dirs.push(decodeURIComponent(bm2[1])); } catch {} }
+            const cands = [];
+            for (const dir of dirs) {
+              try {
+                const origin = new URL(dir).origin;
+                if (origin === tu.origin) continue;
+                cands.push(origin + tu.pathname + tu.search);
+                const dropped = tu.pathname.replace(/^\/[^/]+/, "");
+                if (dropped && dropped !== tu.pathname) cands.push(origin + dropped + tu.search);
+              } catch {}
+            }
+            for (const cand of cands) {
+              if (cand === targetUrl || isBlockedTarget(cand)) continue;
+              const retryRes = await fetch(cand, {
+                method: req.method,
+                headers: HeaderManager.prepareRequest(req.headers, cand, req.url),
+                redirect: "manual"
+              });
+              const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
+              if (retryRes.status === 200 && !ct.includes("text/html")) {
+                try { if (res.body) await res.body.cancel(); } catch {}
+                return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV));
+              }
+              try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
+            }
+          }
+        } catch {}
+      }
       if ((req.method === "GET" || req.method === "HEAD") && res.status === 404) {
         try {
           const tu = new URL(targetUrl);
