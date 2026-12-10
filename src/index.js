@@ -74,7 +74,11 @@ var UrlManager = class {
       try {
         const ref = new URL(request.headers.get("Referer") || "");
         const refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK);
-        if (refTarget) return new URL(reqUrl.pathname + reqUrl.search, refTarget).href;
+        // Resolve inside the referer target's directory, not its root:
+        // the chunk sits next to the importing module (/assets/<chunk>),
+        // while the browser dropped that directory resolving against
+        // import.meta.url's /proxy path.
+        if (refTarget) return new URL("." + reqUrl.pathname + reqUrl.search, refTarget).href;
       } catch {
       }
     }
