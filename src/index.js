@@ -2411,7 +2411,7 @@ var index_default = {
           // and possibly adopting -- another site's same-named file.
           const assetMatch = /\/([^/]+)\.(css|js|mjs|wasm|json|map|webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.exec(tu.pathname);
           const rootAsset = assetMatch && (tu.pathname.lastIndexOf("/") === 0 ||
-            /[-.][0-9a-f]{8,}\./i.test(assetMatch[1]) || /^[0-9a-f]{16,}$/i.test(assetMatch[1]))
+            /[-.][0-9a-f]{8,}\./i.test(tu.pathname) || /\/[0-9a-f]{16,}\./i.test(tu.pathname))
             ? assetMatch : null;
           if (rootAsset) {
             const candDirs = [];
