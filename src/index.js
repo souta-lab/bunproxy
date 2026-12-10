@@ -30,18 +30,31 @@ function bpPathHash(pathname) {
 // bp_b_<target origin> the 404 retry used to consult is the wrong
 // site's. The correct dir is still in the jar under its own key;
 // enumerate all of them as retry candidates (deduped, capped).
+// bp_b value: "<epoch_ms>.<encodeURIComponent(dir)>" (q-bunproxy-promo-0064).
+// Cookie header order does not guarantee recency (oldest-first is common),
+// so the cap below must keep the newest dirs, not the first-seen ones.
+// Legacy values without the timestamp prefix parse as ts=0.
+function bpDirFromBValue(raw) {
+  return decodeURIComponent(String(raw).replace(/^(\d{10,})\./, ""));
+}
 function bpAllBaseDirs(cookieHeader) {
-  const dirs = [];
-  const seen = new Set();
+  const byDir = new Map();
+  let idx = 0;
   for (const m of (cookieHeader || "").matchAll(/(?:^|;\s*)bp_b_[0-9a-f]{8}=([^;]+)/g)) {
+    idx++;
     try {
-      const dir = decodeURIComponent(m[1]);
+      const tm = m[1].match(/^(\d{10,})\./);
+      const ts = tm ? Number(tm[1]) : 0;
+      const dir = bpDirFromBValue(m[1]);
       new URL(dir);
-      if (!seen.has(dir)) { seen.add(dir); dirs.push(dir); }
+      const prev = byDir.get(dir);
+      if (!prev || ts > prev.ts) byDir.set(dir, { dir, ts, idx: prev ? prev.idx : idx });
     } catch {}
-    if (dirs.length >= 10) break;
   }
-  return dirs;
+  return [...byDir.values()]
+    .sort((a, b) => b.ts - a.ts || a.idx - b.idx)
+    .slice(0, 10)
+    .map((e) => e.dir);
 }
 var UrlManager = class {
   static {
@@ -171,7 +184,7 @@ var UrlManager = class {
       if (!m) m = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
       if (m) {
         try {
-          const bpBase = decodeURIComponent(m[1]);
+          const bpBase = bpDirFromBValue(m[1]);
           const bpDir = new URL(bpBase).pathname;
           if (bpDir !== "/" && reqUrl.pathname.startsWith(bpDir))
             return new URL(reqUrl.pathname + reqUrl.search, bpBase).href;
@@ -612,7 +625,7 @@ var ContentRewriter = class {
       if (bestDir) {
         headers.append("Set-Cookie", `bp_base=${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
         try {
-          headers.append("Set-Cookie", `bp_b_${bpPathHash(new URL(targetUrl).origin)}=${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
+          headers.append("Set-Cookie", `bp_b_${bpPathHash(new URL(targetUrl).origin)}=${Date.now()}.${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
         } catch {}
       }
     } catch {}
@@ -1168,7 +1181,7 @@ var CLIENT_SCRIPT = `
                     // resolve on the target origin as-is, not under bp_base again.
                     const bom = document.cookie.match(new RegExp("(?:^|;\\\\s*)bp_b_" + bpPathHash(base.origin) + "=([^;]+)"));
                     const bm = document.cookie.match(/(?:^|;\\s*)bp_base=([^;]+)/);
-                    let assetDir = (bom ? decodeURIComponent(bom[1]) : "") || lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
+                    let assetDir = (bom ? decodeURIComponent(bom[1].replace(/^\\d{10,}\\./, "")) : "") || lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
                     // Page-dir chunk (q-bunproxy-promo-0060): a webpack
                     // chunk resolved relative to the virtual page path
                     // lands in the page's own directory
@@ -1210,7 +1223,7 @@ var CLIENT_SCRIPT = `
                                 assetDir = best;
                                 lastAssetDir = best;
                                 try { sessionStorage.setItem("bp_asset_dir", best); } catch(e) {}
-                                try { document.cookie = "bp_b_" + bpPathHash(base.origin) + "=" + encodeURIComponent(best) + "; Path=/; SameSite=Lax"; } catch(e) {}
+                                try { document.cookie = "bp_b_" + bpPathHash(base.origin) + "=" + Date.now() + "." + encodeURIComponent(best) + "; Path=/; SameSite=Lax"; } catch(e) {}
                             }
                         } catch(e) {}
                     }
@@ -2367,7 +2380,7 @@ var index_default = {
           if (/\.(css|js|mjs)$/i.test(tu.pathname) && tu.pathname.lastIndexOf("/") > 0) {
             const dirs = [];
             const bom2 = (req.headers.get("Cookie") || "").match(new RegExp("(?:^|;\\s*)bp_b_" + bpPathHash(tu.origin) + "=([^;]+)"));
-            if (bom2) { try { dirs.push(decodeURIComponent(bom2[1])); } catch {} }
+            if (bom2) { try { dirs.push(bpDirFromBValue(bom2[1])); } catch {} }
             const bm2 = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
             if (bm2) { try { dirs.push(decodeURIComponent(bm2[1])); } catch {} }
             for (const dir of bpAllBaseDirs(req.headers.get("Cookie") || ""))
@@ -2424,7 +2437,7 @@ var index_default = {
               }
             } catch {}
             const bom = (req.headers.get("Cookie") || "").match(new RegExp("(?:^|;\\s*)bp_b_" + bpPathHash(tu.origin) + "=([^;]+)"));
-            if (bom) { try { candDirs.push(decodeURIComponent(bom[1])); } catch {} }
+            if (bom) { try { candDirs.push(bpDirFromBValue(bom[1])); } catch {} }
             const bm = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
             if (bm) { try { candDirs.push(decodeURIComponent(bm[1])); } catch {} }
             // S1 residual (q-0060): bp_page and bp_base both
