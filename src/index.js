@@ -25,6 +25,19 @@ var UrlManager = class {
    */
   static resolveTarget(reqUrl, request) {
     let target = reqUrl.searchParams.get(CONFIG.PARAM_TARGET) || reqUrl.searchParams.get(CONFIG.PARAM_FALLBACK);
+    if (!target && reqUrl.pathname.startsWith(CONFIG.PATH_PROXY + "/") && /\/_\/(js|ss)\//.test(reqUrl.pathname)) {
+      // Google Closure loader module URLs constructed client-side from the
+      // path-preserving base (see wrap): /proxy/s/_/.../_/js/k=... with no
+      // target param. Origin comes from the referer's embedded target.
+      let origin = "https://www.youtube.com";
+      try {
+        const ref = new URL(request.headers.get("Referer") || "");
+        const refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK);
+        if (refTarget) origin = new URL(refTarget).origin;
+      } catch {
+      }
+      return origin + reqUrl.pathname.slice(CONFIG.PATH_PROXY.length) + reqUrl.search;
+    }
     if (!target && reqUrl.pathname.startsWith(CONFIG.PATH_PROXY + "/")) {
       const potentialEncoded = reqUrl.pathname.slice(CONFIG.PATH_PROXY.length + 1);
       if (potentialEncoded) {
@@ -81,6 +94,20 @@ var UrlManager = class {
   }
   /** Encodes a target URL for use in the proxy. */
   static wrap(targetUrl) {
+    // Google Closure loader (YouTube ytembeds base-js/base-css) validates
+    // its own script URL: path must contain /_/js/ or /_/ss/ plus /k=,
+    // and it parses k=/am=/rs= segments out of the path to build module
+    // URLs. The plain /proxy?__proxy_target__= form fails that check
+    // (Error: la -> writeEmbed undefined -> black embed). Preserve the
+    // original path after /proxy for those URLs; routing still keys off
+    // the __proxy_target__ param.
+    try {
+      const u = new URL(targetUrl);
+      if (/\/_\/(js|ss)\//.test(u.pathname)) {
+        return `${CONFIG.PATH_PROXY}${u.pathname}?${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+      }
+    } catch {
+    }
     return `${CONFIG.PATH_PROXY}?${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
   }
   /** Rewrites a resource URL (CSS/JS import) to be proxied. */
@@ -374,6 +401,7 @@ var CLIENT_SCRIPT = `
     function proxify(url) {
         if (!url || !currentTarget) return url;
         if (url.includes(CFG.PROXY_PATH + "?" + CFG.PARAM)) return url;
+        try { if (new URL(url, window.location.href).pathname.startsWith(CFG.PROXY_PATH + "/")) return url; } catch(e) {}
         
         try {
             // Resolve relative to current proxy page -> effectively relative to origin. 
