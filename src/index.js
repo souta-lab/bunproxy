@@ -24,6 +24,25 @@ function bpPathHash(pathname) {
   }
   return ("0000000" + h.toString(16)).slice(-8);
 }
+// Every per-origin asset-dir cookie value (q-bunproxy-promo-0060).
+// A bare chunk request carries no origin, and another tab's
+// navigation can overwrite both bp_page and bp_base, so the one
+// bp_b_<target origin> the 404 retry used to consult is the wrong
+// site's. The correct dir is still in the jar under its own key;
+// enumerate all of them as retry candidates (deduped, capped).
+function bpAllBaseDirs(cookieHeader) {
+  const dirs = [];
+  const seen = new Set();
+  for (const m of (cookieHeader || "").matchAll(/(?:^|;\s*)bp_b_[0-9a-f]{8}=([^;]+)/g)) {
+    try {
+      const dir = decodeURIComponent(m[1]);
+      new URL(dir);
+      if (!seen.has(dir)) { seen.add(dir); dirs.push(dir); }
+    } catch {}
+    if (dirs.length >= 10) break;
+  }
+  return dirs;
+}
 var UrlManager = class {
   static {
     __name(this, "UrlManager");
@@ -1150,7 +1169,20 @@ var CLIENT_SCRIPT = `
                     const bom = document.cookie.match(new RegExp("(?:^|;\\\\s*)bp_b_" + bpPathHash(base.origin) + "=([^;]+)"));
                     const bm = document.cookie.match(/(?:^|;\\s*)bp_base=([^;]+)/);
                     let assetDir = (bom ? decodeURIComponent(bom[1]) : "") || lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
-                    if (!assetDir && /^\\/[^\\/]+\\.[a-z0-9]+$/i.test(self.pathname)) {
+                    // Page-dir chunk (q-bunproxy-promo-0060): a webpack
+                    // chunk resolved relative to the virtual page path
+                    // lands in the page's own directory
+                    // (/souta-lab/<chunk>-<hash>.js for the repo page
+                    // /souta-lab/bunproxy), but its real home is the
+                    // bundle dir. The hashed-basename guard keeps
+                    // genuine page-dir assets (main.js) untouched.
+                    const pageDir = base.pathname.slice(0, base.pathname.lastIndexOf("/") + 1);
+                    const selfDir = self.pathname.slice(0, self.pathname.lastIndexOf("/") + 1);
+                    const selfBase = self.pathname.slice(self.pathname.lastIndexOf("/") + 1);
+                    const pageDirChunk = pageDir !== "/" && selfDir === pageDir &&
+                        /[-.][0-9a-f]{8,}[.]/i.test(selfBase) &&
+                        /[.](css|js|mjs|wasm|json|map)$/i.test(self.pathname);
+                    if (!assetDir && (/^\\/[^\\/]+\\.[a-z0-9]+$/i.test(self.pathname) || pageDirChunk)) {
                         // Learn the bundle directory from server-rewritten
                         // script/link tags already in the DOM: their
                         // __proxy_target__ values name the real asset dir
@@ -1182,10 +1214,13 @@ var CLIENT_SCRIPT = `
                             }
                         } catch(e) {}
                     }
-                    if (/\\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) && self.pathname.lastIndexOf("/") > 0) {
-                        lastAssetDir = base.origin + self.pathname.slice(0, self.pathname.lastIndexOf("/") + 1);
-                        try { sessionStorage.setItem("bp_asset_dir", lastAssetDir); } catch(e) {}
-                    }
+                    // No lastAssetDir learning here (q-bunproxy-promo-0060):
+                    // this self-origin path is a guess remapped onto the
+                    // page origin, and learning its directory poisoned
+                    // later root-asset resolution (github.com/souta-lab/
+                    // learned from a mis-resolved chunk). Verified asset
+                    // dirs come from the DOM learn above, bp_b, and
+                    // absolute-URL proxify below.
                     // Suffix-dir recovery (q-bunproxy-promo-0051): a module
                     // resolving ../build/pdf.worker.mjs against its /proxy
                     // import.meta.url collapses to proxy-origin
@@ -1215,6 +1250,10 @@ var CLIENT_SCRIPT = `
                         }
                     } catch(e) {}
                     if (suffixAbs) absolute = suffixAbs;
+                    else if (pageDirChunk && assetDir) {
+                        try { absolute = new URL(selfBase, assetDir).href + self.search + self.hash; }
+                        catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
+                    }
                     else if (assetDir && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map|zip|bin|data)$/.test(self.pathname) ||
                         (/^\\/[^\\/]+\\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.test(self.pathname)))) {
                         try { absolute = new URL("." + self.pathname, assetDir).href + self.search + self.hash; }
@@ -2331,6 +2370,8 @@ var index_default = {
             if (bom2) { try { dirs.push(decodeURIComponent(bom2[1])); } catch {} }
             const bm2 = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
             if (bm2) { try { dirs.push(decodeURIComponent(bm2[1])); } catch {} }
+            for (const dir of bpAllBaseDirs(req.headers.get("Cookie") || ""))
+              if (!dirs.includes(dir)) dirs.push(dir);
             const cands = [];
             for (const dir of dirs) {
               try {
@@ -2361,7 +2402,17 @@ var index_default = {
       if ((req.method === "GET" || req.method === "HEAD") && res.status === 404) {
         try {
           const tu = new URL(targetUrl);
-          const rootAsset = /^\/[^/]+\.(css|js|mjs|wasm|json|map|webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.exec(tu.pathname);
+          // Root-level assets keep the q-0042 behaviour. Deep paths
+          // join only with a hashed basename (q-bunproxy-promo-0060):
+          // a webpack chunk resolved against the virtual page path
+          // lands at github.com/souta-lab/<chunk>-<hash>.js, whose
+          // real home is the bundle dir + basename. The hash guard
+          // keeps a legitimate deep 404 (main.js) from probing --
+          // and possibly adopting -- another site's same-named file.
+          const assetMatch = /\/([^/]+)\.(css|js|mjs|wasm|json|map|webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.exec(tu.pathname);
+          const rootAsset = assetMatch && (tu.pathname.lastIndexOf("/") === 0 ||
+            /[-.][0-9a-f]{8,}\./i.test(assetMatch[1]) || /^[0-9a-f]{16,}$/i.test(assetMatch[1]))
+            ? assetMatch : null;
           if (rootAsset) {
             const candDirs = [];
             try {
@@ -2376,9 +2427,23 @@ var index_default = {
             if (bom) { try { candDirs.push(decodeURIComponent(bom[1])); } catch {} }
             const bm = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
             if (bm) { try { candDirs.push(decodeURIComponent(bm[1])); } catch {} }
-            for (const dir of candDirs) {
+            // S1 residual (q-0060): bp_page and bp_base both
+            // overwritten by another tab sends the bare chunk to the
+            // wrong dir; the right dir survives as some other
+            // bp_b_* key. Probe them all (deduped, capped in the
+            // helper) after the targeted candidates above.
+            // Extra dirs only for hashed basenames: probing other
+            // sites for a generic name (main.js) could adopt the
+            // wrong site's file and execute it in this page.
+            const hashedBase = /[-.][0-9a-f]{8,}\./i.test(tu.pathname) ||
+              /\/[0-9a-f]{16,}\./i.test(tu.pathname);
+            if (hashedBase)
+              for (const dir of bpAllBaseDirs(req.headers.get("Cookie") || ""))
+                if (!candDirs.includes(dir)) candDirs.push(dir);
+            const baseName = tu.pathname.slice(tu.pathname.lastIndexOf("/") + 1);
+            for (const dir of candDirs.slice(0, 10)) {
               let cand;
-              try { cand = new URL("." + tu.pathname + tu.search, dir).href; } catch { continue; }
+              try { cand = new URL("./" + baseName + tu.search, dir).href; } catch { continue; }
               if (cand === targetUrl || isBlockedTarget(cand)) continue;
               const retryRes = await fetch(cand, {
                 method: req.method,
@@ -2386,7 +2451,7 @@ var index_default = {
                 redirect: "manual"
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
-              const ext = rootAsset[1].toLowerCase();
+              const ext = rootAsset[2].toLowerCase();
               const typeOk = retryRes.status !== 404 && !ct.includes("text/html") &&
                 (ext !== "css" || ct.includes("text/css"));
               if (typeOk) return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV));
