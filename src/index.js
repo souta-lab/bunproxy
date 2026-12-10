@@ -350,6 +350,31 @@ var ContentRewriter = class {
         } else t.remove();
       }
     });
+    // Import maps: bare-specifier URLs live in JSON text, not attributes,
+    // so attribute rewriting misses them and the CSP above then blocks the
+    // direct module loads (GitHub react/react-dom from
+    // github.githubassets.com, measured 2026-12-10 q-bunproxy-promo-0031:
+    // 6 CSP violations, hydration dead). Rewrite imports/scopes values to
+    // proxied self URLs so modules load under script-src 'self'.
+    let importMapBuf = "";
+    rewriter.on('script[type="importmap"]', {
+      text(t) {
+        importMapBuf += t.text;
+        if (!t.lastInTextNode) { t.remove(); return; }
+        let out = importMapBuf;
+        try {
+          const map = JSON.parse(importMapBuf);
+          const rw = (obj) => { if (obj) for (const k of Object.keys(obj)) if (typeof obj[k] === "string") obj[k] = UrlManager.proxify(obj[k], targetUrl); };
+          rw(map.imports);
+          if (map.scopes) for (const scope of Object.values(map.scopes)) rw(scope);
+          out = JSON.stringify(map);
+        } catch {
+          out = importMapBuf.replace(/https?:\/\/[^"\s]+/g, (u) => UrlManager.proxify(u, targetUrl));
+        }
+        t.replace(out, { html: true });
+        importMapBuf = "";
+      }
+    });
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
@@ -1029,7 +1054,7 @@ function serveRoot() {
                 </details>
                 <details>
                     <summary>Why doesn't a site load?</summary>
-                    <p>Some sites actively detect and block proxies, and heavy video streaming may not work well through a web proxy. If a page fails, try again later or try a mirror below.</p>
+                    <p>Some sites actively detect and block proxies. Video streaming services such as YouTube block web proxies, so video playback usually will not work here. If a page fails, try again later or try a mirror below.</p>
                 </details>
             </div>
         </section>
