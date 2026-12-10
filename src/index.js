@@ -2285,11 +2285,16 @@ var index_default = {
       // measured 200 singly). One delayed retry for GET subresources
       // only; document navigations and real 403s keep their response
       // when the retry also fails.
-      if (req.method === "GET" && res.status === 403 &&
+      // Measured q-0061: a single 500ms retry still left 32/32 at
+      // 403 (synchronized re-burst), while an in-page refetch after
+      // load answered 200. Jittered escalating retries spread the
+      // re-burst over ~7s worst case; real 403s keep their response
+      // after the last attempt.
+      for (let attempt = 0; attempt < 3 && req.method === "GET" && res.status === 403 &&
           (res.headers.get("Content-Type") || "").includes("text/html") &&
-          !/^(document|iframe|frame)$/.test(req.headers.get("Sec-Fetch-Dest") || "")) {
+          !/^(document|iframe|frame)$/.test(req.headers.get("Sec-Fetch-Dest") || ""); attempt++) {
         try { if (res.body) await res.body.cancel(); } catch {}
-        await new Promise(r => setTimeout(r, 500));
+        await new Promise(r => setTimeout(r, 600 * (attempt + 1) + Math.random() * 900));
         res = await fetch(targetUrl, upstreamReqInit);
       }
       // Root-level asset re-resolution (q-bunproxy-promo-0042): a
