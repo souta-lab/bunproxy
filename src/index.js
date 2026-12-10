@@ -575,7 +575,7 @@ var CLIENT_SCRIPT = `
                     // origin; bp_base cookie carries that directory.
                     const bm = document.cookie.match(/(?:^|;\s*)bp_base=([^;]+)/);
                     if (bm && (/\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
-                        (/^\/[^\/]+\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav)$/i.test(self.pathname)))) {
+                        (/^\\/[^\\/]+\\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.test(self.pathname)))) {
                         try { absolute = new URL("." + self.pathname, decodeURIComponent(bm[1])).href + self.search + self.hash; }
                         catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
                     } else absolute = base.origin + self.pathname + self.search + self.hash;
