@@ -381,8 +381,9 @@ function workerBootScript(bpv) {
   "var dw=typeof DedicatedWorkerGlobalScope!==\"undefined\"&&g instanceof DedicatedWorkerGlobalScope;" +
   "var sw=typeof SharedWorkerGlobalScope!==\"undefined\"&&g instanceof SharedWorkerGlobalScope;" +
   "var classic=typeof importScripts===\"function\"&&typeof ServiceWorkerGlobalScope===\"undefined\";" +
-  "if(!dw&&!sw&&!classic)return;var loc=g.location;if(!loc||!/^https?:$/.test(loc.protocol))return;" +
-  "var target=new URLSearchParams(loc.search).get(\"__proxy_target__\");if(!target)return;" +
+  "if(!dw&&!sw&&!classic)return;var loc=g.location;if(!loc)return;" +
+  "var target=g.__bpBaseOverride||new URLSearchParams(loc.search).get(\"__proxy_target__\");if(!target)return;" +
+  "if(!/^https?:$/.test(loc.protocol)&&!g.__bpBaseOverride)return;" +
   "var base;try{base=new URL(target)}catch(e){return}g.__bpWorkerBoot=1;" +
   "var BPV=\"" + bpv + "\";" +
   "var px=function(u){if(u==null)return u;var s=String(u);" +
@@ -390,13 +391,13 @@ function workerBootScript(bpv) {
   "try{var abs;" +
   "if(/^https?:\\/\\//i.test(s)){abs=new URL(s);" +
   "if(abs.origin===loc.origin){if(abs.pathname===\"/proxy\"||abs.pathname.indexOf(\"/proxy/\")===0)return s;" +
-  "if(/^\\/[^\\/]+$/.test(abs.pathname))return abs.pathname+abs.search;" +
+  "if(/^\\/[^\\/]+$/.test(abs.pathname))return (/^https?:$/.test(loc.protocol)?\"\":loc.origin)+abs.pathname+abs.search;" +
   "abs=new URL(abs.pathname+abs.search,base);}}" +
   "else if(s.indexOf(\"//\")===0){abs=new URL(base.protocol+s);}" +
   "else{abs=new URL(s,base);}" +
   "var stamp=/\\.(js|mjs|css)$/i.test(abs.pathname)||/\\/_\\/(js|ss)\\//.test(abs.pathname)?\"&bpv=\"+BPV:\"\";" +
   "var path=/\\/_\\/(js|ss)\\//.test(abs.pathname)?\"/proxy\"+abs.pathname:\"/proxy\";" +
-  "return path+\"?__proxy_target__=\"+encodeURIComponent(abs.href)+stamp;" +
+  "return (/^https?:$/.test(loc.protocol)?\"\":loc.origin)+path+\"?__proxy_target__=\"+encodeURIComponent(abs.href)+stamp;" +
   "}catch(e){return s}};" +
   "if(typeof importScripts===\"function\"){var oi=importScripts;g.importScripts=function(){return oi.apply(null,[].map.call(arguments,px));};}" +
   "if(typeof g.fetch===\"function\"){var of=g.fetch.bind(g);g.fetch=function(input,init){" +
@@ -696,6 +697,13 @@ var ContentRewriter = class {
     // script response browsers ignore it, on a worker script it
     // governs the worker realm (absolute dynamic import() and any
     // unwrapped path stay self-only instead of leaking direct).
+    // import.meta.url points at the /proxy URL, so new URL("../web/x",
+    // import.meta.url) collapses onto the proxy origin and loses the
+    // upstream directory (pdf.js viewer q-bunproxy-promo-0051: worker,
+    // locale .ftl and the default PDF all 404d that way). Substitute
+    // the upstream target URL: relative resolutions become upstream
+    // absolute, which the page/worker guards then proxify.
+    rewritten = rewritten.replace(/(?<![\w$.])import\.meta\.url(?![\w$])/g, JSON.stringify(targetUrl));
     rewritten = workerBootScript(rewriteVersion()) + rewritten;
     const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv);
     headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob: data:; connect-src 'self' blob: data:; img-src 'self' data: blob:");
@@ -730,6 +738,7 @@ var CLIENT_SCRIPT = `
         PROXY_PATH: "${CONFIG.PATH_PROXY}",
         BPV: "${rewriteVersion()}"
     };
+    const BP_BOOT = ${JSON.stringify(workerBootScript("__BPV__"))};
     
     // --- Context Setup ---
     let currentTarget = "";
@@ -895,7 +904,36 @@ var CLIENT_SCRIPT = `
                         lastAssetDir = base.origin + self.pathname.slice(0, self.pathname.lastIndexOf("/") + 1);
                         try { sessionStorage.setItem("bp_asset_dir", lastAssetDir); } catch(e) {}
                     }
-                    if (assetDir && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
+                    // Suffix-dir recovery (q-bunproxy-promo-0051): a module
+                    // resolving ../build/pdf.worker.mjs against its /proxy
+                    // import.meta.url collapses to proxy-origin
+                    // /build/pdf.worker.mjs, losing the /pdf.js prefix
+                    // (pdf.js viewer: worker 404, pages 0). DOM script/link
+                    // targets name the real dirs on the page origin; if one
+                    // ends with the requested first segment (/pdf.js/build/
+                    // for /build/...), re-root under it. Same-origin dirs
+                    // only, so CDN asset dirs (githubassets) never hijack.
+                    let suffixAbs = "";
+                    try {
+                        const segs = self.pathname.split("/");
+                        if (segs.length > 2 && /\\.[a-z0-9]+$/i.test(segs[segs.length - 1])) {
+                            const first = "/" + segs[1] + "/";
+                            let bestDir = "";
+                            const els = document.querySelectorAll("script[src], link[href]");
+                            for (let i = 0; i < els.length; i++) {
+                                const v = els[i].getAttribute("src") || els[i].getAttribute("href") || "";
+                                const ti = v.indexOf(CFG.PARAM + "=");
+                                if (ti < 0) continue;
+                                let t = decodeURIComponent(v.slice(ti + CFG.PARAM.length + 1).split("&")[0]);
+                                const du = new URL(".", t);
+                                if (du.origin !== base.origin) continue;
+                                if (du.pathname !== first && du.pathname.endsWith(first) && du.pathname.length > bestDir.length) bestDir = du.pathname;
+                            }
+                            if (bestDir) suffixAbs = base.origin + bestDir + self.pathname.slice(first.length) + self.search + self.hash;
+                        }
+                    } catch(e) {}
+                    if (suffixAbs) absolute = suffixAbs;
+                    else if (assetDir && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
                         (/^\\/[^\\/]+\\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.test(self.pathname)))) {
                         try { absolute = new URL("." + self.pathname, assetDir).href + self.search + self.hash; }
                         catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
@@ -942,7 +980,48 @@ var CLIENT_SCRIPT = `
             try { reqInput = new Request(url, input); newInit = { ...init, headers }; }
             catch(e) { if (input.body && !newInit.body) { newInit.body = input.body; newInit.duplex = "half"; } if (!newInit.method) newInit.method = input.method; }
         }
-        const res = await origFetch(reqInput, newInit);
+        let res = await origFetch(reqInput, newInit);
+        // Collapsed-path 404 recovery (q-bunproxy-promo-0051): code that
+        // resolves a relative file against window.location (the /proxy
+        // URL) loses its directory -- pdf.js fetched /ja/viewer.ftl and
+        // /compressed.tracemonkey-pldi-09.pdf at the origin root. On a
+        // GET 404 for a file-like proxied target, retry under each
+        // same-origin directory the DOM already names (script/link
+        // targets: /pdf.js/web/, /pdf.js/web/locale/, ...) and the page
+        // directory, first non-404 wins.
+        try {
+            const method = (init.method || (input instanceof Request ? input.method : "GET") || "GET").toUpperCase();
+            if (res.status === 404 && method === "GET" && currentTarget && typeof url === "string") {
+                const tu = new URL(url, window.location.href);
+                const target = tu.searchParams.get(CFG.PARAM);
+                if (target) {
+                    const t = new URL(target);
+                    const base = new URL(currentTarget);
+                    if (t.origin === base.origin && /\\.[a-z0-9]+$/i.test(t.pathname)) {
+                        const dirs = [];
+                        const addDir = (d) => { if (d && !dirs.includes(d)) dirs.push(d); };
+                        addDir(new URL(".", base.href).pathname);
+                        const els = document.querySelectorAll("script[src], link[href]");
+                        for (let i = 0; i < els.length; i++) {
+                            const v = els[i].getAttribute("src") || els[i].getAttribute("href") || "";
+                            const ti = v.indexOf(CFG.PARAM + "=");
+                            if (ti < 0) continue;
+                            try {
+                                const du = new URL(".", decodeURIComponent(v.slice(ti + CFG.PARAM.length + 1).split("&")[0]));
+                                if (du.origin === base.origin) addDir(du.pathname);
+                            } catch(e) {}
+                        }
+                        for (const d of dirs.slice(0, 6)) {
+                            const candPath = d + t.pathname.replace(/^\\//, "");
+                            if (candPath === t.pathname) continue;
+                            const cand = proxify(base.origin + candPath + t.search);
+                            const r2 = await origFetch(cand, { ...newInit, method: "GET" });
+                            if (r2.status !== 404) { res = r2; break; }
+                        }
+                    }
+                }
+            }
+        } catch(e) {}
         
         // Response Cookies
         const setCookies = res.headers.get(CFG.COOKIE_KEY_RES);
@@ -987,6 +1066,41 @@ var CLIENT_SCRIPT = `
         const OrigWorker = window.Worker;
         window.Worker = function(url, opts) { return new OrigWorker(proxify(url), opts); };
         window.Worker.prototype = OrigWorker.prototype;
+    }
+    // SharedWorker was not wrapped (q-bunproxy-promo-0051): an absolute
+    // script URL threw a cross-origin ctor error, a relative one would
+    // resolve on the proxy origin. Same proxify as Worker; the realm
+    // then carries __proxy_target__ and the worker bootstrap governs it.
+    if (window.SharedWorker) {
+        const OrigSharedWorker = window.SharedWorker;
+        window.SharedWorker = function(url, opts) { return new OrigSharedWorker(proxify(url), opts); };
+        window.SharedWorker.prototype = OrigSharedWorker.prototype;
+    }
+    // Blob workers (q-bunproxy-promo-0051): tesseract.js/monaco build a
+    // blob shim that importScripts() an absolute CDN worker URL; the
+    // inherited page CSP blocked it and OCR never started (measured).
+    // The Worker ctor cannot rewrite a blob synchronously, so prepend
+    // the worker bootstrap (base = page target) to JS/importScripts
+    // string blobs at construction; it is a no-op outside a worker
+    // realm, and inside it proxifies absolute/relative URLs alike.
+    if (window.Blob) {
+        const OrigBlob = window.Blob;
+        window.Blob = function(parts, opts) {
+            try {
+                const type = (opts && opts.type) || "";
+                if (currentTarget && Array.isArray(parts) && parts.length &&
+                    parts.every((x) => typeof x === "string")) {
+                    const joined = parts.join("");
+                    if (/javascript|ecmascript/i.test(type) || /importScripts\\s*\\(/.test(joined)) {
+                        const pre = "globalThis.__bpBaseOverride=" + JSON.stringify(currentTarget) + ";" +
+                            BP_BOOT.replace("__BPV__", CFG.BPV);
+                        return new OrigBlob([pre].concat(parts), opts);
+                    }
+                }
+            } catch(e) {}
+            return new OrigBlob(parts, opts);
+        };
+        window.Blob.prototype = OrigBlob.prototype;
     }
     // 4b. WebSocket: rewrite ws(s)://host/path to this origin's /proxy
     // with an https target; the Worker forwards the upgrade upstream.
