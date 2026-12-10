@@ -64,6 +64,20 @@ var UrlManager = class {
         target = this.decodeSafe(potentialEncoded);
       }
     }
+    if (!target && reqUrl.pathname !== "/" && reqUrl.pathname !== CONFIG.PATH_SCRIPT && reqUrl.pathname !== "/favicon.ico") {
+      // Delayed-chunk recovery: a module served from /proxy?__proxy_target__=
+      // has import.meta.url on the proxy origin, so relative chunk imports
+      // resolve to the proxy root (/<chunk>.js -> 400; GitHub wp-runtime /
+      // app-runtime chunks, measured 2026-12-10 q-bunproxy-promo-0032).
+      // The Referer of such a request is the importing module's proxy URL,
+      // whose embedded target gives the real base to resolve against.
+      try {
+        const ref = new URL(request.headers.get("Referer") || "");
+        const refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK);
+        if (refTarget) return new URL(reqUrl.pathname + reqUrl.search, refTarget).href;
+      } catch {
+      }
+    }
     if (target) {
       try {
         // NOTE: 以前ここにあった load.php の正規表現
@@ -258,6 +272,22 @@ var ContentRewriter = class {
       }
     }
     const contentType = (res.headers.get("Content-Type") || "").toLowerCase();
+    if (contentType.includes("manifest+json") || /\/(manifest\.json|[^/]*\.webmanifest)(\?|$)/.test(targetUrl)) {
+      // Web app manifest: icons[].src etc. are absolute URLs the browser
+      // fetches directly (GitHub apple-touch-icon from
+      // github.githubassets.com, measured 2026-12-10 q-bunproxy-promo-0032).
+      // Rewrite URL fields to proxied self URLs.
+      try {
+        const manifest = JSON.parse(await res.clone().text());
+        const rwIcons = (arr) => { if (Array.isArray(arr)) for (const i of arr) if (i && typeof i.src === "string") i.src = UrlManager.proxify(i.src, targetUrl); };
+        rwIcons(manifest.icons); rwIcons(manifest.screenshots);
+        if (Array.isArray(manifest.shortcuts)) for (const sc of manifest.shortcuts) rwIcons(sc && sc.icons);
+        for (const k of ["start_url", "scope"]) if (typeof manifest[k] === "string") manifest[k] = UrlManager.proxify(manifest[k], targetUrl);
+        const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+        headers.set("Content-Type", "application/manifest+json");
+        return new Response(JSON.stringify(manifest), { status: res.status, headers });
+      } catch { /* fall through to passthrough */ }
+    }
     if (contentType.includes("text/html")) {
       return this.rewriteHtml(res, targetUrl);
     } else if (contentType.includes("text/css")) {
@@ -276,7 +306,12 @@ var ContentRewriter = class {
     // 2026-12-10 q-bunproxy-promo-0029; zone auto_install could not be
     // disabled via OAuth API: PATCH rum/site_info 405). Proxied resources
     // are rewritten to this origin, so 'self' keeps them working.
-    headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob:; connect-src 'self' blob: data: ws: wss:");
+    // connect-src has no ws:/wss: scheme allowance: that permitted direct
+    // WebSockets to any host (q-bunproxy-promo-0032). The client script
+    // rewrites WebSocket URLs to this origin and the Worker forwards the
+    // upgrade, so 'self' suffices. img-src 'self' closes direct icon/img
+    // leaks rewriting cannot reach (manifest icons, see transform).
+    headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob:; img-src 'self' data: blob:; connect-src 'self' blob: data:");
     const buffer = await res.arrayBuffer();
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
@@ -378,7 +413,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26f&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-32&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -593,6 +628,27 @@ var CLIENT_SCRIPT = `
         const OrigWorker = window.Worker;
         window.Worker = function(url, opts) { return new OrigWorker(proxify(url), opts); };
         window.Worker.prototype = OrigWorker.prototype;
+    }
+    // 4b. WebSocket: rewrite ws(s)://host/path to this origin's /proxy
+    // with an https target; the Worker forwards the upgrade upstream.
+    // Without this, connect-src would need a ws:/wss: scheme allowance,
+    // which permits direct WebSockets to any host (q-bunproxy-promo-0032).
+    if (window.WebSocket) {
+        const OrigWS = window.WebSocket;
+        const WS = function(url, protocols) {
+            let u = String(url);
+            try {
+                const abs = new URL(u, currentTarget || window.location.href);
+                if (/^wss?:$/.test(abs.protocol) && abs.host !== window.location.host) {
+                    const http = (abs.protocol === "wss:" ? "https:" : "http:") + "//" + abs.host + abs.pathname + abs.search;
+                    u = (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host + CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(http);
+                }
+            } catch(e) {}
+            return protocols !== undefined ? new OrigWS(u, protocols) : new OrigWS(u);
+        };
+        WS.prototype = OrigWS.prototype;
+        WS.CONNECTING = 0; WS.OPEN = 1; WS.CLOSING = 2; WS.CLOSED = 3;
+        window.WebSocket = WS;
     }
     // 5. window.open navigation stays in the proxy
     const origOpen = window.open;
@@ -1106,6 +1162,18 @@ var index_default = {
     }
     if (isBlockedTarget(targetUrl)) {
       return new Response("Blocked Target URL", { status: 403 });
+    }
+    if ((req.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
+      // Forward the upgrade upstream (client script rewrites WebSocket
+      // URLs here with an https target). Keep Sec-WebSocket-Protocol for
+      // subprotocol negotiation; drop the hop-by-hop handshake fields the
+      // runtime regenerates.
+      const headers = HeaderManager.prepareRequest(req.headers, targetUrl, req.url);
+      headers.delete("sec-websocket-key");
+      headers.delete("sec-websocket-version");
+      headers.delete("sec-websocket-extensions");
+      headers.set("Upgrade", "websocket");
+      return fetch(targetUrl, { headers });
     }
     if (!(await proxyRateLimit(req, env))) {
       return new Response("Too Many Requests - please wait a minute and try again.", { status: 429, headers: { "Retry-After": "60" } });
