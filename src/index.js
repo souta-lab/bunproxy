@@ -443,7 +443,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-36&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-37&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -572,9 +572,13 @@ var CLIENT_SCRIPT = `
                 if (self.origin === window.location.origin && !self.pathname.startsWith(CFG.PROXY_PATH) && self.pathname !== "/s_override.js") {
                     // Asset chunks (module.css/js) live next to the bundles
                     // that load them, often on a CDN origin, not the page
-                    // origin; bp_base cookie carries that directory.
-                    const bm = document.cookie.match(/(?:^|;\s*)bp_base=([^;]+)/);
-                    if (bm && (/\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
+                    // origin; bp_base cookie carries that directory. Only root-level
+                    // (single-segment) paths had their directory dropped; a path
+                    // already carrying its directory (/c/Compress-*.js, Squoosh
+                    // AMD loader preload->script double proxify, q-0037) must
+                    // resolve on the target origin as-is, not under bp_base again.
+                    const bm = document.cookie.match(/(?:^|;\\s*)bp_base=([^;]+)/);
+                    if (bm && (/^\\/[^\\/]+\.(css|js|mjs|wasm|json|map)$/.test(self.pathname) ||
                         (/^\\/[^\\/]+\\.(webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.test(self.pathname)))) {
                         try { absolute = new URL("." + self.pathname, decodeURIComponent(bm[1])).href + self.search + self.hash; }
                         catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
