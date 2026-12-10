@@ -137,8 +137,19 @@ var UrlManager = class {
       }
       // No usable Referer (no-referrer modules/workers): fall back to the
       // asset-base cookie set when JS/CSS was served (see transform).
-      // Only reached for paths that would otherwise 400.
-      const m = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
+      // Only reached for paths that would otherwise 400. The per-origin
+      // bp_b cookie keyed by the last page's origin wins over the shared
+      // bp_base when present (q-bunproxy-promo-0058).
+      let m = null;
+      try {
+        const pm2 = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_page=([^;]+)/);
+        if (pm2) {
+          const pageOrigin = new URL(decodeURIComponent(pm2[1])).origin;
+          m = (request.headers.get("Cookie") || "").match(new RegExp("(?:^|;\\s*)bp_b_" + bpPathHash(pageOrigin) + "=([^;]+)"));
+        }
+      } catch {
+      }
+      if (!m) m = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
       if (m) {
         try {
           const bpBase = decodeURIComponent(m[1]);
@@ -571,7 +582,12 @@ var ContentRewriter = class {
       }
       let bestDir = "", bestCount = 0;
       for (const [dir, count] of dirCounts) if (count > bestCount) { bestDir = dir; bestCount = count; }
-      if (bestDir) headers.append("Set-Cookie", `bp_base=${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
+      if (bestDir) {
+        headers.append("Set-Cookie", `bp_base=${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
+        try {
+          headers.append("Set-Cookie", `bp_b_${bpPathHash(new URL(targetUrl).origin)}=${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
+        } catch {}
+      }
     } catch {}
     // Remember the page target for virtual-path reloads
     // (q-bunproxy-promo-0053): the client guard replaceStates the
@@ -1088,8 +1104,9 @@ var CLIENT_SCRIPT = `
                     // already carrying its directory (/c/Compress-*.js, Squoosh
                     // AMD loader preload->script double proxify, q-0037) must
                     // resolve on the target origin as-is, not under bp_base again.
+                    const bom = document.cookie.match(new RegExp("(?:^|;\\\\s*)bp_b_" + bpPathHash(base.origin) + "=([^;]+)"));
                     const bm = document.cookie.match(/(?:^|;\\s*)bp_base=([^;]+)/);
-                    let assetDir = lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
+                    let assetDir = (bom ? decodeURIComponent(bom[1]) : "") || lastAssetDir || (bm ? decodeURIComponent(bm[1]) : "");
                     if (!assetDir && /^\\/[^\\/]+\\.[a-z0-9]+$/i.test(self.pathname)) {
                         // Learn the bundle directory from server-rewritten
                         // script/link tags already in the DOM: their
@@ -1118,6 +1135,7 @@ var CLIENT_SCRIPT = `
                                 assetDir = best;
                                 lastAssetDir = best;
                                 try { sessionStorage.setItem("bp_asset_dir", best); } catch(e) {}
+                                try { document.cookie = "bp_b_" + bpPathHash(base.origin) + "=" + encodeURIComponent(best) + "; Path=/; SameSite=Lax"; } catch(e) {}
                             }
                         } catch(e) {}
                     }
@@ -2199,6 +2217,8 @@ var index_default = {
                 if (new URL(d).pathname !== "/") candDirs.push(d);
               }
             } catch {}
+            const bom = (req.headers.get("Cookie") || "").match(new RegExp("(?:^|;\\s*)bp_b_" + bpPathHash(tu.origin) + "=([^;]+)"));
+            if (bom) { try { candDirs.push(decodeURIComponent(bom[1])); } catch {} }
             const bm = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
             if (bm) { try { candDirs.push(decodeURIComponent(bm[1])); } catch {} }
             for (const dir of candDirs) {
