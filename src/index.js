@@ -311,6 +311,7 @@ var ContentRewriter = class {
       // for requests that would otherwise fail.
       try {
         const dir = new URL(".", targetUrl).href;
+        if (new URL(dir).pathname === "/") return out;
         const headers = new Headers(out.headers);
         headers.append("Set-Cookie", `bp_base=${encodeURIComponent(dir)}; Path=/; SameSite=Lax`);
         return new Response(out.body, { status: out.status, headers });
@@ -813,10 +814,10 @@ async function proxyRateLimit(req, env) {
       const { success } = await env.PROXY_RATE_LIMITER.limit({ key: ip });
       return success;
     } catch {
-      return rlFallbackAllow(ip, 120, 60000);
+      return rlFallbackAllow(ip, 600, 60000);
     }
   }
-  return rlFallbackAllow(ip, 120, 60000);
+  return rlFallbackAllow(ip, 600, 60000);
 }
 // Minimal abuse guard: only http(s), and never proxy to loopback /
 // private / link-local addresses (SSRF-style abuse). Normal public
