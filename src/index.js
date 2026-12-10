@@ -1221,7 +1221,7 @@ var CLIENT_SCRIPT = `
     // Bare specifiers pass through for importmap resolution.
     window.__bpDynImport = function(u, o) {
         const s = String(u);
-        const t = (/^(https?:)?\/\//i.test(s) || s.charAt(0) === "/" ||
+        const t = (/^(https?:)?\\/\\//i.test(s) || s.charAt(0) === "/" ||
             s.indexOf("./") === 0 || s.indexOf("../") === 0) ? proxify(s) : s;
         return o !== undefined ? import(t, o) : import(t);
     };
