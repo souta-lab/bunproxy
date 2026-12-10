@@ -1204,9 +1204,67 @@ var CLIENT_SCRIPT = `
         window.EventSource = function(url, init) { return new OrigES(proxify(url), init); };
         window.EventSource.prototype = OrigES.prototype;
     }
+    // Blob workers (q-bunproxy-promo-0051, narrowed q-bunproxy-promo-0054):
+    // tesseract.js/monaco build a blob shim that importScripts() an
+    // absolute CDN worker URL; the inherited page CSP blocked it and OCR
+    // never started (measured). q-0051 prepended the worker bootstrap to
+    // every JS/importScripts string blob at construction, which also
+    // rewrote JS *download* blobs (measured q-0054: a 55-byte userscript
+    // blob became 3182 bytes with the bootstrap first, so the
+    // ==UserScript== header was no longer at the top). Instead record
+    // JS-blob parts at construction, track blob: URLs through
+    // createObjectURL, and swap in a prelude copy only when such a URL
+    // reaches a Worker/SharedWorker ctor. Download/fetch reads of the
+    // original blob stay byte-identical. A blob whose URL is minted in
+    // another realm is untracked and passes through unpreluded.
+    const OrigBlob = window.Blob;
+    const bpBlobParts = new WeakMap();
+    const bpBlobUrls = new Map();
+    const origCreateObjectURL = URL.createObjectURL.bind(URL);
+    const origRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+    if (OrigBlob) {
+        window.Blob = function(parts, opts) {
+            const blob = new OrigBlob(parts, opts);
+            try {
+                const type = (opts && opts.type) || "";
+                if (currentTarget && Array.isArray(parts) && parts.length &&
+                    parts.every((x) => typeof x === "string")) {
+                    const joined = parts.join("");
+                    if (/javascript|ecmascript/i.test(type) || /importScripts\\s*\\(/.test(joined)) {
+                        bpBlobParts.set(blob, { parts: parts.slice(), opts: opts });
+                    }
+                }
+            } catch(e) {}
+            return blob;
+        };
+        window.Blob.prototype = OrigBlob.prototype;
+        URL.createObjectURL = function(obj) {
+            const u = origCreateObjectURL(obj);
+            try {
+                const rec = bpBlobParts.get(obj);
+                if (rec) bpBlobUrls.set(u, rec);
+            } catch(e) {}
+            return u;
+        };
+        URL.revokeObjectURL = function(u) {
+            bpBlobUrls.delete(String(u));
+            return origRevokeObjectURL(u);
+        };
+    }
+    function bpWorkerUrl(url) {
+        try {
+            const rec = bpBlobUrls.get(String(url));
+            if (rec && currentTarget) {
+                const pre = "globalThis.__bpBaseOverride=" + JSON.stringify(currentTarget) + ";" +
+                    BP_BOOT.replace("__BPV__", CFG.BPV);
+                return origCreateObjectURL(new OrigBlob([pre].concat(rec.parts), rec.opts));
+            }
+        } catch(e) {}
+        return proxify(url);
+    }
     if (window.Worker) {
         const OrigWorker = window.Worker;
-        window.Worker = function(url, opts) { return new OrigWorker(proxify(url), opts); };
+        window.Worker = function(url, opts) { return new OrigWorker(bpWorkerUrl(url), opts); };
         window.Worker.prototype = OrigWorker.prototype;
     }
     // SharedWorker was not wrapped (q-bunproxy-promo-0051): an absolute
@@ -1215,34 +1273,8 @@ var CLIENT_SCRIPT = `
     // then carries __proxy_target__ and the worker bootstrap governs it.
     if (window.SharedWorker) {
         const OrigSharedWorker = window.SharedWorker;
-        window.SharedWorker = function(url, opts) { return new OrigSharedWorker(proxify(url), opts); };
+        window.SharedWorker = function(url, opts) { return new OrigSharedWorker(bpWorkerUrl(url), opts); };
         window.SharedWorker.prototype = OrigSharedWorker.prototype;
-    }
-    // Blob workers (q-bunproxy-promo-0051): tesseract.js/monaco build a
-    // blob shim that importScripts() an absolute CDN worker URL; the
-    // inherited page CSP blocked it and OCR never started (measured).
-    // The Worker ctor cannot rewrite a blob synchronously, so prepend
-    // the worker bootstrap (base = page target) to JS/importScripts
-    // string blobs at construction; it is a no-op outside a worker
-    // realm, and inside it proxifies absolute/relative URLs alike.
-    if (window.Blob) {
-        const OrigBlob = window.Blob;
-        window.Blob = function(parts, opts) {
-            try {
-                const type = (opts && opts.type) || "";
-                if (currentTarget && Array.isArray(parts) && parts.length &&
-                    parts.every((x) => typeof x === "string")) {
-                    const joined = parts.join("");
-                    if (/javascript|ecmascript/i.test(type) || /importScripts\\s*\\(/.test(joined)) {
-                        const pre = "globalThis.__bpBaseOverride=" + JSON.stringify(currentTarget) + ";" +
-                            BP_BOOT.replace("__BPV__", CFG.BPV);
-                        return new OrigBlob([pre].concat(parts), opts);
-                    }
-                }
-            } catch(e) {}
-            return new OrigBlob(parts, opts);
-        };
-        window.Blob.prototype = OrigBlob.prototype;
     }
     // 4b. WebSocket: rewrite ws(s)://host/path to this origin's /proxy
     // with an https target; the Worker forwards the upgrade upstream.
