@@ -33,7 +33,12 @@ var UrlManager = class {
     }
     if (target) {
       try {
-        target = target.replace(/^(https?:\/\/[^\/]+).*load\.php(.*)$/, "$1/load.php$2");
+        // NOTE: 以前ここにあった load.php の正規表現
+        // (origin と load.php の間のパスを削るもの) は削除した。
+        // MediaWiki の load.php は標準でサブディレクトリ配下
+        // (Wikipedia は /w/load.php) にあり、この正規表現は
+        // /w/load.php を /load.php へ潰して上流 404 を招いていた。
+        // ルート直下の設置では no-op だったため削除しても既存動作は壊れない。
         new URL(target);
         return target;
       } catch {
@@ -179,7 +184,54 @@ var ContentRewriter = class {
         CONFIG.STRIP_ATTRS.forEach((attr) => el.removeAttribute(attr));
       }
     };
+    // Server-side rewrite of resource URLs (fix for Wikipedia CSS).
+    // The client script's MutationObserver cannot reliably rewrite
+    // parser-driven resources: the browser starts fetching a stylesheet
+    // as soon as it parses <link>, before the observer callback runs,
+    // so a root-relative href like /w/load.php was fetched from the
+    // proxy origin (400) instead of through the proxy. Rewriting here
+    // makes the delivered HTML already carry proxied URLs.
+    // HTMLRewriter's getAttribute returns the RAW attribute text, with
+    // HTML entities still encoded (e.g. href="/w/load.php?lang=en&amp;modules=..."
+    // comes back with a literal "&amp;"). Encoding that verbatim would
+    // double-encode ("...%26amp%3Bmodules=...") and upstream would see a
+    // parameter named "amp;modules" instead of "modules" (ResourceLoader
+    // then returns its 196-byte "no modules" stub). Decode entities first.
+    const decodeEntities = (s) => s.replace(/&amp;/gi, "&").replace(/&#0*38;/g, "&").replace(/&#x0*26;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#0*39;/g, "'").replace(/&#x0*27;/gi, "'");
+    const rewriteUrlAttrs = {
+      element(el) {
+        ["href", "src"].forEach((attr) => {
+          const val = el.getAttribute(attr);
+          if (!val) return;
+          if (/^(#|javascript:|data:|blob:|mailto:|tel:)/i.test(val)) return;
+          el.setAttribute(attr, UrlManager.proxify(decodeEntities(val), targetUrl));
+        });
+        const srcset = el.getAttribute("srcset");
+        if (srcset) {
+          el.setAttribute("srcset", srcset.split(",").map((part) => {
+            const tokens = part.trim().split(/\s+/);
+            if (!tokens[0]) return part;
+            if (/^(data:|blob:)/i.test(tokens[0])) return part;
+            tokens[0] = UrlManager.proxify(decodeEntities(tokens[0]), targetUrl);
+            return tokens.join(" ");
+          }).join(", "));
+        }
+      }
+    };
+    const rewriteStyleAttr = {
+      element(el) {
+        const style = el.getAttribute("style");
+        if (style && style.includes("url(")) {
+          el.setAttribute("style", style.replace(/url\(['"]?([^'")\s]+)['"]?\)/g, (_, u) => {
+            if (/^(data:|blob:)/i.test(u)) return `url("${u}")`;
+            return `url("${UrlManager.proxify(decodeEntities(u), targetUrl)}")`;
+          }));
+        }
+      }
+    };
     rewriter.on("script", stripHandler).on("link", stripHandler);
+    rewriter.on("link", rewriteUrlAttrs).on("script", rewriteUrlAttrs).on("img", rewriteUrlAttrs).on("source", rewriteUrlAttrs).on("iframe", rewriteUrlAttrs).on("video", rewriteUrlAttrs).on("audio", rewriteUrlAttrs).on("embed", rewriteUrlAttrs).on("track", rewriteUrlAttrs).on("use", rewriteUrlAttrs);
+    rewriter.on("*", rewriteStyleAttr);
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
