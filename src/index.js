@@ -152,7 +152,7 @@ var HeaderManager = class {
   static {
     __name(this, "HeaderManager");
   }
-  static prepareRequest(headers, targetUrl) {
+  static prepareRequest(headers, targetUrl, requestUrl) {
     const cleaned = new Headers(headers);
     CONFIG.BLOCKED_REQ_HEADERS.forEach((h) => cleaned.delete(h));
     const proxyCookies = cleaned.get(CONFIG.HEADER_REQ_COOKIE);
@@ -174,6 +174,29 @@ var HeaderManager = class {
       }
     } else {
       cleaned.set("Referer", origin);
+    }
+    // YouTube embed identity (q-bunproxy-promo-0025, measured 2026-12-10):
+    // since 2025-08 the embedded player requires the embedding site to
+    // identify itself via Referer. Claiming to be youtube.com (the generic
+    // same-site spoof above) makes previewPlayabilityStatus ERROR 152-4;
+    // no Referer gives 153; the proxy's own origin gives OK /
+    // playableInEmbed. So for /embed/ targets, and for youtubei calls
+    // whose embedded referer target is an /embed/ page, present the
+    // proxy origin as the embedder instead.
+    const target = new URL(targetUrl);
+    if (/(^|\.)youtube(-nocookie)?\.com$/.test(target.hostname) && requestUrl) {
+      let fromEmbed = target.pathname.startsWith("/embed/");
+      if (!fromEmbed && referer && referer.includes(CONFIG.PARAM_TARGET)) {
+        try {
+          const embedded = new URL(referer).searchParams.get(CONFIG.PARAM_TARGET) || new URL(referer).searchParams.get(CONFIG.PARAM_FALLBACK);
+          if (embedded && new URL(embedded).pathname.startsWith("/embed/")) fromEmbed = true;
+        } catch {}
+      }
+      if (fromEmbed) {
+        const proxyOrigin = new URL(requestUrl).origin;
+        cleaned.set("Origin", proxyOrigin);
+        cleaned.set("Referer", proxyOrigin + "/");
+      }
     }
     if (origin.includes("googlevideo.com")) {
       cleaned.set("Origin", "https://www.youtube.com");
@@ -918,7 +941,7 @@ var index_default = {
     }
     const upstreamReqInit = {
       method: req.method,
-      headers: HeaderManager.prepareRequest(req.headers, targetUrl),
+      headers: HeaderManager.prepareRequest(req.headers, targetUrl, req.url),
       redirect: "manual"
     };
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -957,7 +980,7 @@ var index_default = {
             const embedUrl = `https://www.youtube.com/embed/${videoId}?autoplay=1`;
             const embedRes = await fetch(embedUrl, {
               method: "GET",
-              headers: HeaderManager.prepareRequest(req.headers, embedUrl),
+              headers: HeaderManager.prepareRequest(req.headers, embedUrl, req.url),
               redirect: "manual"
             });
             if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl);
