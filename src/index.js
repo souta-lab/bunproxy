@@ -333,7 +333,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26c&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26d&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -592,6 +592,27 @@ var CLIENT_SCRIPT = `
         else if (n === "srcset") value = proxifySrcset(value);
         return origSetAttribute.call(this, name, value);
     };
+    // 7. innerHTML/outerHTML/insertAdjacentHTML: fragment parsing starts
+    // fetching nested img/script URLs before MutationObserver runs
+    // (measured 2026-12-10 selftest: direct fetch, then proxified refetch).
+    // Rewrite URL attributes in the HTML string before it is parsed.
+    function rewriteHtmlUrls(html) {
+        return String(html).replace(/(\s(?:src|href|action|poster|data|formaction)\s*=\s*)(["'])([^"']*)\\2/gi,
+            (m, pre, q, u) => pre + q + proxify(u) + q)
+          .replace(/(\ssrcset\s*=\s*)(["'])([^"']*)\\2/gi,
+            (m, pre, q, u) => pre + q + proxifySrcset(u) + q);
+    }
+    try {
+        for (const prop of ["innerHTML", "outerHTML"]) {
+            const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop);
+            if (desc && desc.set && desc.configurable) Object.defineProperty(Element.prototype, prop, {
+                configurable: true, enumerable: desc.enumerable, get: desc.get,
+                set: function(v) { desc.set.call(this, rewriteHtmlUrls(v)); }
+            });
+        }
+        const origInsertAdjacent = Element.prototype.insertAdjacentHTML;
+        Element.prototype.insertAdjacentHTML = function(pos, html) { return origInsertAdjacent.call(this, pos, rewriteHtmlUrls(html)); };
+    } catch(e) {}
 
     // --- DOM Observer (Auto-Rewrite) ---
     const ATTRS = ["src", "href", "action", "data", "poster", "formaction"];
