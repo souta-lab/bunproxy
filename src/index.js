@@ -5,6 +5,7 @@ var __name = (target, value) => __defProp(target, "name", { value, configurable:
 var CONFIG = {
   PARAM_TARGET: "__proxy_target__",
   PARAM_FALLBACK: "targetUrl",
+  PARAM_BPV: "bpv",
   HEADER_REQ_COOKIE: "X-Proxy-Cookie",
   HEADER_RES_COOKIE: "X-Proxy-Set-Cookie",
   PATH_PROXY: "/proxy",
@@ -42,6 +43,7 @@ var UrlManager = class {
       const params = new URLSearchParams(reqUrl.search);
       params.delete(CONFIG.PARAM_TARGET);
       params.delete(CONFIG.PARAM_FALLBACK);
+      params.delete(CONFIG.PARAM_BPV);
       const qs = params.toString();
       return origin + reqUrl.pathname.slice(CONFIG.PATH_PROXY.length) + (qs ? "?" + qs : "");
     }
@@ -144,7 +146,7 @@ var UrlManager = class {
       const base = new URL(baseUrl);
       const override = new URL(overrideUrl);
       override.searchParams.forEach((val, key) => {
-        if (key !== CONFIG.PARAM_TARGET && key !== CONFIG.PARAM_FALLBACK && val !== excludeVal) {
+        if (key !== CONFIG.PARAM_TARGET && key !== CONFIG.PARAM_FALLBACK && key !== CONFIG.PARAM_BPV && val !== excludeVal) {
           base.searchParams.set(key, val);
         }
       });
@@ -164,9 +166,19 @@ var UrlManager = class {
     // the __proxy_target__ param.
     try {
       const u = new URL(targetUrl);
+      // Rewrite-version stamp (q-bunproxy-promo-0047): a rewritten
+      // JS/CSS body is a function of (upstream body, rewrite logic).
+      // Upstream immutable pins the first; bpv pins the second, so the
+      // URL itself changes whenever the rewrite logic does and a
+      // cached copy can never be a stale rewrite. Only JS/CSS (the
+      // classes we rewrite); extensionless JS/CSS (load.php etc.)
+      // gets no stamp and falls to no-cache on the response side.
+      const bpv = (/\.(js|mjs|css)$/i.test(u.pathname) || /\/_\/(js|ss)\//.test(u.pathname))
+        ? `&${CONFIG.PARAM_BPV}=${rewriteVersion()}` : "";
       if (/\/_\/(js|ss)\//.test(u.pathname)) {
-        return `${CONFIG.PATH_PROXY}${u.pathname}?${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        return `${CONFIG.PATH_PROXY}${u.pathname}?${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}${bpv}`;
       }
+      return `${CONFIG.PATH_PROXY}?${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}${bpv}`;
     } catch {
     }
     return `${CONFIG.PATH_PROXY}?${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
@@ -288,7 +300,7 @@ var HeaderManager = class {
   // "asset" (rewritten JS/CSS: keep browser caching for hashed immutable
   // assets but never shared/edge caching, which strips the bp_base
   // Set-Cookie on hit, q-0037), or undefined (untransformed passthrough).
-  static prepareResponse(headers, status, cacheClass) {
+  static prepareResponse(headers, status, cacheClass, bpv) {
     const cleaned = new Headers(headers);
     const initCookies = [];
     CONFIG.BLOCKED_RES_HEADERS.forEach((h) => cleaned.delete(h));
@@ -311,13 +323,21 @@ var HeaderManager = class {
         cleaned.set("Cache-Control", "no-store");
       } else if (cacheClass === "asset") {
         const upstreamCc = (headers.get("Cache-Control") || "").toLowerCase();
-        // NOTE: this zone's edge caches even "private" responses
-        // (CF-Cache-Status: HIT measured 2026-12-11 q-0040, bp_base
-        // Set-Cookie still delivered on those hits), so a year-long
-        // max-age would pin a stale rewrite at the edge; bound the
-        // stale window to an hour while keeping browser caching.
-        cleaned.set("Cache-Control", upstreamCc.includes("immutable")
-          ? "private, max-age=3600, immutable"
+        // Stale-rewrite exclusion (q-bunproxy-promo-0047, superseding
+        // the q-0040 1h bound): this zone's edge caches even "private"
+        // responses (CF-Cache-Status: HIT measured 2026-12-11), so a
+        // long max-age is only safe when the URL itself versions the
+        // rewrite. That is exactly bpv === current rewriteVersion()
+        // plus upstream immutable (upstream body pinned by its own
+        // hashed URL). Everything else -- unversioned, old bpv,
+        // non-immutable upstream, or an upstream Set-Cookie riding in
+        // X-Proxy-Set-Cookie -- is no-cache, and conditional headers
+        // are stripped upstream-side (prepareRequest), so revalidation
+        // always returns a fresh 200 rewrite. No stale window remains.
+        const versioned = bpv && bpv === rewriteVersion() &&
+          upstreamCc.includes("immutable") && rawCookies.length === 0;
+        cleaned.set("Cache-Control", versioned
+          ? "private, max-age=31536000, immutable"
           : "private, no-cache, must-revalidate");
       }
     } else if (rawCookies.length > 0) {
@@ -334,7 +354,7 @@ var ContentRewriter = class {
   static {
     __name(this, "ContentRewriter");
   }
-  static async transform(res, targetUrl) {
+  static async transform(res, targetUrl, bpv) {
     // Redirect rewrite: with redirect:"manual" the upstream 3xx used to be
     // passed through untouched, so the browser followed Location OUTSIDE
     // the proxy (google.com/sorry, googlevideo, m->desktop, ...). Rewrite
@@ -368,7 +388,7 @@ var ContentRewriter = class {
     if (contentType.includes("text/html")) {
       return this.rewriteHtml(res, targetUrl);
     } else if (contentType.includes("text/css") || contentType.includes("javascript") || contentType.includes("x-javascript")) {
-      const out = contentType.includes("text/css") ? await this.rewriteCss(res, targetUrl) : await this.rewriteJs(res, targetUrl);
+      const out = contentType.includes("text/css") ? await this.rewriteCss(res, targetUrl, bpv) : await this.rewriteJs(res, targetUrl, bpv);
       // Remember the asset directory so root-level chunk requests with
       // no Referer, and client-side asset URL remapping, can resolve
       // against it (GitHub chunks live on github.githubassets.com/assets,
@@ -554,15 +574,20 @@ var ContentRewriter = class {
     });
     return rewriter.transform(new Response(buffer, { headers, status: res.status }));
   }
-  static async rewriteCss(res, targetUrl) {
+  static async rewriteCss(res, targetUrl, bpv) {
     const text = await res.text();
-    const rewritten = text.replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (_, url) => {
-      return `url("${UrlManager.proxify(url, targetUrl)}")`;
-    });
-    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset");
+    // @import "x.css" string form as well as url(): the string form was
+    // left relative, resolving against the proxy origin unproxied and
+    // unstamped (q-bunproxy-promo-0047).
+    const rewritten = text
+      .replace(/@import\s+(['"])([^'"]+)\1/g, (_, q, url) => `@import "${UrlManager.proxify(url, targetUrl)}"`)
+      .replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (_, url) => {
+        return `url("${UrlManager.proxify(url, targetUrl)}")`;
+      });
+    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv);
     return new Response(rewritten, { status: res.status, headers });
   }
-  static async rewriteJs(res, targetUrl) {
+  static async rewriteJs(res, targetUrl, bpv) {
     const text = await res.text();
     // Only genuine ESM specifiers: keyword not preceded by an identifier
     // char or dot (ja("Array.from", ...) in YouTube's ES5 ytembeds bundle
@@ -576,17 +601,37 @@ var ContentRewriter = class {
     rewritten = rewritten.replace(/(?<![\w$.])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, (match, url) => {
       return isSpecifier(url) ? `import("${UrlManager.proxify(url, targetUrl)}")` : match;
     });
-    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset");
+    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv);
     return new Response(rewritten, { status: res.status, headers });
   }
 };
+// Rewrite-logic version (q-bunproxy-promo-0047): FNV-1a over the source
+// of every function that shapes a rewritten JS/CSS body, plus the CONFIG
+// values they close over. Any deploy that changes the rewrite changes
+// bpv automatically -- no manual version string to forget (the failure
+// mode q-0040 removed for s_override). Embedded into CLIENT_SCRIPT
+// below, so overrideVersion()'s body hash moves with it and a stale
+// cached client script can never keep stamping an old bpv.
+function rewriteVersion() {
+  const parts = [ContentRewriter.rewriteJs, ContentRewriter.rewriteCss,
+    UrlManager.proxify, UrlManager.wrap].map((f) => String(f));
+  parts.push(CONFIG.PATH_PROXY, CONFIG.PARAM_TARGET, CONFIG.PARAM_BPV);
+  const text = parts.join("\0");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return "bp" + h.toString(16).padStart(8, "0");
+}
 var CLIENT_SCRIPT = `
 (function() {
     const CFG = {
         PARAM: "${CONFIG.PARAM_TARGET}",
         COOKIE_KEY_REQ: "${CONFIG.HEADER_REQ_COOKIE}",
         COOKIE_KEY_RES: "${CONFIG.HEADER_RES_COOKIE}",
-        PROXY_PATH: "${CONFIG.PATH_PROXY}"
+        PROXY_PATH: "${CONFIG.PATH_PROXY}",
+        BPV: "${rewriteVersion()}"
     };
     
     // --- Context Setup ---
@@ -671,6 +716,16 @@ var CLIENT_SCRIPT = `
     let lastAssetDir = "";
     try { lastAssetDir = sessionStorage.getItem("bp_asset_dir") || ""; } catch(e) {}
     const SKIP_RE = /^\\s*(?:#|javascript:|data:|blob:|about:|mailto:|tel:|sms:|view-source:|chrome(?:-extension)?:)/i;
+    // Mirror of server wrap()'s bpv stamp (q-bunproxy-promo-0047):
+    // dynamically loaded JS/CSS must carry the same rewrite version
+    // as server-rewritten tags, or it falls to no-cache (fresh, just
+    // uncached) instead of the versioned immutable path.
+    function bpvSuffix(absolute) {
+        try {
+            const p = new URL(absolute).pathname;
+            return (/\\.(js|mjs|css)$/i.test(p) || /\\/_\\/(js|ss)\\//.test(p)) ? "&bpv=" + CFG.BPV : "";
+        } catch(e) { return ""; }
+    }
     function proxify(input) {
         if (input == null || !currentTarget) return input;
         const url = String(input).trim().replace(/^["']+/, "").replace(/["']+$/, "");
@@ -748,7 +803,7 @@ var CLIENT_SCRIPT = `
                         try { absolute = new URL("." + self.pathname, assetDir).href + self.search + self.hash; }
                         catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
                     } else absolute = base.origin + self.pathname + self.search + self.hash;
-                    return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
+                    return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute) + bpvSuffix(absolute);
                 }
             } catch(e) {}
             const m = url.match(/^([a-z][a-z0-9+.-]*):/i);
@@ -759,8 +814,8 @@ var CLIENT_SCRIPT = `
             // their /_/js/ or /_/ss/ path or the loader rejects its own URL.
             const u = new URL(absolute);
             if (/\\/_\\/(js|ss)\\//.test(u.pathname))
-                return CFG.PROXY_PATH + u.pathname + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
-            return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
+                return CFG.PROXY_PATH + u.pathname + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute) + bpvSuffix(absolute);
+            return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute) + bpvSuffix(absolute);
         } catch { return input; }
     }
     function proxifySrcset(value) {
@@ -1543,7 +1598,7 @@ var index_default = {
               headers: HeaderManager.prepareRequest(req.headers, embedUrl, req.url),
               redirect: "manual"
             });
-            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl);
+            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl, url.searchParams.get(CONFIG.PARAM_BPV));
           }
         }
       }
@@ -1602,13 +1657,13 @@ var index_default = {
               const ext = rootAsset[1].toLowerCase();
               const typeOk = retryRes.status !== 404 && !ct.includes("text/html") &&
                 (ext !== "css" || ct.includes("text/css"));
-              if (typeOk) return ContentRewriter.transform(retryRes, cand);
+              if (typeOk) return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV));
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
           }
         } catch {}
       }
-      return ContentRewriter.transform(res, targetUrl);
+      return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV));
     } catch (e) {
       return new Response(`Proxy Error: ${String(e)}`, { status: 502 });
     }
