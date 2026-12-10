@@ -468,8 +468,16 @@ var ContentRewriter = class {
         // crossorigin="anonymous" on preloads matches the real fetch
         // without the use-credentials + ACAO:* invalid combination
         // that stripping protects script/link tags from.
+        // Only where the real fetch is CORS-anonymous: the original
+        // tag carried crossorigin, or module/font fetches which are
+        // anonymous by spec. Pinning image preloads too broke their
+        // match with no-cors <img> fetches (webp warnings measured
+        // 2026-12-11 q-bunproxy-promo-0049 first deploy).
         const rel = (el.getAttribute("rel") || "").toLowerCase().split(/\s+/);
-        if (rel.includes("preload") || rel.includes("modulepreload"))
+        const corsFetch = el.getAttribute("crossorigin") !== null ||
+          rel.includes("modulepreload") ||
+          (el.getAttribute("as") || "").toLowerCase() === "font";
+        if ((rel.includes("preload") || rel.includes("modulepreload")) && corsFetch)
           el.setAttribute("crossorigin", "anonymous");
         else el.removeAttribute("crossorigin");
       }
@@ -981,7 +989,8 @@ var CLIENT_SCRIPT = `
         else if (n === "srcset") value = proxifySrcset(value);
         const r = origSetAttribute.call(this, name, value);
         if (this.tagName === "LINK" && (n === "rel" || n === "crossorigin") &&
-            /(^|\s)(module)?preload(\s|$)/.test(this.rel || ""))
+            /(^|\s)(module)?preload(\s|$)/.test(this.rel || "") &&
+            (this.hasAttribute("crossorigin") || /(^|\s)modulepreload(\s|$)/.test(this.rel || "") || this.as === "font"))
             origSetAttribute.call(this, "crossorigin", "anonymous");
         return r;
     };
@@ -1040,7 +1049,8 @@ var CLIENT_SCRIPT = `
         // Mirror the server preload rule (q-bunproxy-promo-0049):
         // preload/modulepreload links keep crossorigin="anonymous" so
         // their credentials mode matches the script/module/font fetch.
-        if (node.tagName === "LINK" && /(^|\s)(module)?preload(\s|$)/.test(node.rel || ""))
+        if (node.tagName === "LINK" && /(^|\s)(module)?preload(\s|$)/.test(node.rel || "") &&
+            (node.hasAttribute("crossorigin") || /(^|\s)modulepreload(\s|$)/.test(node.rel || "") || node.as === "font"))
             origSetAttribute.call(node, "crossorigin", "anonymous");
         else if (node.hasAttribute("crossorigin")) node.removeAttribute("crossorigin");
         ATTRS.forEach(a => {
