@@ -458,7 +458,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-39&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-40&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -536,9 +536,29 @@ var CLIENT_SCRIPT = `
         Object.defineProperty(document, "referrer", { get: () => window.location.origin + "/", configurable: true });
     } catch(e) {}
     
-    // Kill Service Workers (they bypass proxy)
+    // Kill Service Workers (they bypass proxy): a proxied SW registers
+    // with scope=/ on the proxy origin, so it controls every other
+    // proxied site, and its fetch handler runs in a realm the hooks
+    // below cannot reach, with no CSP on the SW script response
+    // (measured Squoosh SW controlling example.com, q-0037).
+    // Unregistering on load is not enough (controller persists for
+    // that navigation), so register() itself resolves to an inert
+    // fake registration; offline/PWA features were already broken
+    // by the unregister-on-load behaviour.
     if (navigator.serviceWorker) {
         navigator.serviceWorker.getRegistrations().then(r => r.forEach(reg => reg.unregister()));
+        try {
+            navigator.serviceWorker.register = function() {
+                return Promise.resolve({
+                    scope: window.location.origin + "/",
+                    installing: null, waiting: null, active: null,
+                    unregister: function() { return Promise.resolve(true); },
+                    update: function() { return Promise.resolve(); },
+                    addEventListener: function() {},
+                    removeEventListener: function() {}
+                });
+            };
+        } catch(e) {}
     }
 
     // --- Cookie Jar ---
