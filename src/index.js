@@ -78,7 +78,16 @@ var UrlManager = class {
         // the chunk sits next to the importing module (/assets/<chunk>),
         // while the browser dropped that directory resolving against
         // import.meta.url's /proxy path.
-        if (refTarget) return new URL("." + reqUrl.pathname + reqUrl.search, refTarget).href;
+        if (refTarget) {
+          // Path already carrying the module directory (/c/codec.wasm
+          // fetched from a blob worker, Squoosh q-0037) must not be
+          // re-rooted under that directory again (/c/c/... 404 HTML
+          // fed to WebAssembly.instantiate).
+          const refDir = new URL(".", refTarget).pathname;
+          if (refDir !== "/" && reqUrl.pathname.startsWith(refDir))
+            return new URL(reqUrl.pathname + reqUrl.search, refTarget).href;
+          return new URL("." + reqUrl.pathname + reqUrl.search, refTarget).href;
+        }
       } catch {
       }
       // No usable Referer (no-referrer modules/workers): fall back to the
@@ -86,7 +95,13 @@ var UrlManager = class {
       // Only reached for paths that would otherwise 400.
       const m = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
       if (m) {
-        try { return new URL("." + reqUrl.pathname + reqUrl.search, decodeURIComponent(m[1])).href; } catch {
+        try {
+          const bpBase = decodeURIComponent(m[1]);
+          const bpDir = new URL(bpBase).pathname;
+          if (bpDir !== "/" && reqUrl.pathname.startsWith(bpDir))
+            return new URL(reqUrl.pathname + reqUrl.search, bpBase).href;
+          return new URL("." + reqUrl.pathname + reqUrl.search, bpBase).href;
+        } catch {
         }
       }
     }
