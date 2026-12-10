@@ -311,7 +311,9 @@ var ContentRewriter = class {
       // for requests that would otherwise fail.
       try {
         const dir = new URL(".", targetUrl).href;
-        if (new URL(dir).pathname === "/") return out;
+        // Skip root dirs and file-like segments (CF beacon serves
+        // .../beacon.min.js/v<hash>, whose "directory" poisoned bp_base).
+        if (new URL(dir).pathname === "/" || /\.(js|css|mjs)\//.test(new URL(dir).pathname)) return out;
         const headers = new Headers(out.headers);
         headers.append("Set-Cookie", `bp_base=${encodeURIComponent(dir)}; Path=/; SameSite=Lax`);
         return new Response(out.body, { status: out.status, headers });
