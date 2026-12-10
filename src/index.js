@@ -1228,7 +1228,7 @@ var CLIENT_SCRIPT = `
         // imported module's real directory recorded, the root-file
         // assetDir remap in proxify re-roots it under the CDN dir.
         try {
-            if (/^https?:\\/\\//i.test(s)) {
+            if (/^https?:\\/\\//i.test(s) && new URL(s).origin !== window.location.origin) {
                 lastAssetDir = new URL(".", s).href;
                 sessionStorage.setItem("bp_asset_dir", lastAssetDir);
             }
