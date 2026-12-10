@@ -297,11 +297,17 @@ var ContentRewriter = class {
   }
   static async rewriteJs(res, targetUrl) {
     const text = await res.text();
-    let rewritten = text.replace(/(from|import\s+)\s*['"]([^'"]+)['"]/g, (match, sep, url) => {
-      return `${sep} "${UrlManager.proxify(url, targetUrl)}"`;
+    // Only genuine ESM specifiers: keyword not preceded by an identifier
+    // char or dot (ja("Array.from", ...) in YouTube's ES5 ytembeds bundle
+    // matched the old /(from|import\s+)\s*['"]/ and swallowed code up to
+    // the next quote, breaking the whole script with a SyntaxError),
+    // whitespace between keyword and quote, and a path-like specifier.
+    const isSpecifier = (u) => /^(\.\/|\.\.\/|\/|https?:\/\/)/.test(u) && !/\s/.test(u);
+    let rewritten = text.replace(/(?<![\w$.])(from|import)\s+['"]([^'"]+)['"]/g, (match, sep, url) => {
+      return isSpecifier(url) ? `${sep} "${UrlManager.proxify(url, targetUrl)}"` : match;
     });
-    rewritten = rewritten.replace(/import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, (match, url) => {
-      return `import("${UrlManager.proxify(url, targetUrl)}")`;
+    rewritten = rewritten.replace(/(?<![\w$.])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, (match, url) => {
+      return isSpecifier(url) ? `import("${UrlManager.proxify(url, targetUrl)}")` : match;
     });
     const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
     return new Response(rewritten, { status: res.status, headers });
