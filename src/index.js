@@ -200,6 +200,26 @@ var HeaderManager = class {
   static prepareRequest(headers, targetUrl, requestUrl) {
     const cleaned = new Headers(headers);
     CONFIG.BLOCKED_REQ_HEADERS.forEach((h) => cleaned.delete(h));
+    // Transformed bodies (HTML/JS/CSS/manifest) must never be revalidated
+    // against the UPSTREAM validator: the browser cached our rewritten
+    // body under the upstream ETag, so an upstream 304 revived the stale
+    // rewrite wholesale, including an old s_override ?v= reference
+    // (v36/v39 mixed delivery measured q-bunproxy-promo-0037; squoosh
+    // no-cache+stable ETag reproduced the 304 passthrough 2026-12-11
+    // q-bunproxy-promo-0040). Drop conditional headers for classes we
+    // transform; untransformed passthrough (images/fonts/wasm) keeps
+    // them, where the upstream validator is correct.
+    try {
+      const tp = new URL(targetUrl).pathname;
+      const accept = (cleaned.get("Accept") || "").toLowerCase();
+      const transformable = /\.(html?|js|mjs|css|webmanifest)$/i.test(tp) ||
+        /\/manifest\.json$/i.test(tp) ||
+        accept.includes("text/html") || accept.includes("text/css") ||
+        accept.includes("javascript");
+      if (transformable) {
+        for (const h of ["if-none-match", "if-modified-since", "if-range", "range"]) cleaned.delete(h);
+      }
+    } catch {}
     const proxyCookies = cleaned.get(CONFIG.HEADER_REQ_COOKIE);
     if (proxyCookies) {
       cleaned.set("Cookie", proxyCookies);
@@ -263,7 +283,12 @@ var HeaderManager = class {
     }
     return cleaned;
   }
-  static prepareResponse(headers, status) {
+  // cacheClass: "no-store" (HTML/manifest/redirect: per-user cookies are
+  // embedded, and a cached rewrite pins an old s_override version),
+  // "asset" (rewritten JS/CSS: keep browser caching for hashed immutable
+  // assets but never shared/edge caching, which strips the bp_base
+  // Set-Cookie on hit, q-0037), or undefined (untransformed passthrough).
+  static prepareResponse(headers, status, cacheClass) {
     const cleaned = new Headers(headers);
     const initCookies = [];
     CONFIG.BLOCKED_RES_HEADERS.forEach((h) => cleaned.delete(h));
@@ -277,6 +302,23 @@ var HeaderManager = class {
       initCookies.push(...rawCookies);
       cleaned.set(CONFIG.HEADER_RES_COOKIE, JSON.stringify(rawCookies));
       cleaned.append("Access-Control-Expose-Headers", CONFIG.HEADER_RES_COOKIE);
+    }
+    if (cacheClass) {
+      // The rewritten body is not the upstream body; its validators and
+      // freshness must not ride along (see prepareRequest note).
+      for (const h of ["etag", "last-modified", "age", "expires"]) cleaned.delete(h);
+      if (cacheClass === "no-store") {
+        cleaned.set("Cache-Control", "no-store");
+      } else if (cacheClass === "asset") {
+        const upstreamCc = (headers.get("Cache-Control") || "").toLowerCase();
+        cleaned.set("Cache-Control", upstreamCc.includes("immutable")
+          ? "private, max-age=31536000, immutable"
+          : "private, no-cache, must-revalidate");
+      }
+    } else if (rawCookies.length > 0) {
+      // Passthrough body carrying user-specific cookies (moved to
+      // X-Proxy-Set-Cookie above) must not enter a shared cache.
+      cleaned.set("Cache-Control", "private, no-cache, must-revalidate");
     }
     cleaned.set("Access-Control-Allow-Origin", "*");
     cleaned.set("Access-Control-Allow-Credentials", "true");
@@ -296,7 +338,7 @@ var ContentRewriter = class {
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("Location");
       if (location) {
-        const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+        const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "no-store");
         headers.set("Location", UrlManager.proxify(location, targetUrl));
         return new Response(res.body, { status: res.status, headers });
       }
@@ -313,7 +355,7 @@ var ContentRewriter = class {
         rwIcons(manifest.icons); rwIcons(manifest.screenshots);
         if (Array.isArray(manifest.shortcuts)) for (const sc of manifest.shortcuts) rwIcons(sc && sc.icons);
         for (const k of ["start_url", "scope"]) if (typeof manifest[k] === "string") manifest[k] = UrlManager.proxify(manifest[k], targetUrl);
-        const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+        const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "no-store");
         headers.set("Content-Type", "application/manifest+json");
         return new Response(JSON.stringify(manifest), { status: res.status, headers });
       } catch { /* fall through to passthrough */ }
@@ -341,7 +383,7 @@ var ContentRewriter = class {
     return new Response(res.body, { status: res.status, headers });
   }
   static async rewriteHtml(res, targetUrl) {
-    const { headers, initCookies } = HeaderManager.prepareResponse(res.headers, res.status);
+    const { headers, initCookies } = HeaderManager.prepareResponse(res.headers, res.status, "no-store");
     // Block direct script/connect leaks that rewriting cannot reach, notably
     // the Cloudflare Web Analytics beacon auto-injected by the edge AFTER
     // this Worker responds (static.cloudflareinsights.com, measured direct
@@ -482,7 +524,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261211-42&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=${overrideVersion()}&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -512,7 +554,7 @@ var ContentRewriter = class {
     const rewritten = text.replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (_, url) => {
       return `url("${UrlManager.proxify(url, targetUrl)}")`;
     });
-    const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset");
     return new Response(rewritten, { status: res.status, headers });
   }
   static async rewriteJs(res, targetUrl) {
@@ -529,7 +571,7 @@ var ContentRewriter = class {
     rewritten = rewritten.replace(/(?<![\w$.])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, (match, url) => {
       return isSpecifier(url) ? `import("${UrlManager.proxify(url, targetUrl)}")` : match;
     });
-    const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset");
     return new Response(rewritten, { status: res.status, headers });
   }
 };
@@ -1021,6 +1063,20 @@ function isBlockedTarget(targetUrl) {
 __name(proxyRateLimit, "proxyRateLimit");
 __name(isBlockedTarget, "isBlockedTarget");
 
+
+// s_override cache identity (q-bunproxy-promo-0040): the ?v= in rewritten
+// HTML is a hash of the script body itself, so a deploy can never leave
+// HTML pointing at a stale cached copy under a recycled version string,
+// and the response can be immutable. FNV-1a is enough for cache keying.
+function overrideVersion() {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < CLIENT_SCRIPT.length; i++) {
+    h ^= CLIENT_SCRIPT.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return "bp" + h.toString(16).padStart(8, "0");
+}
+
 function serveRoot() {
   return new Response(`
     <!DOCTYPE html>
@@ -1345,7 +1401,7 @@ function serveRoot() {
       </div>
     </body>
     </html>`, {
-    headers: { "Content-Type": "text/html; charset=UTF-8" }
+    headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store" }
   });
 }
 
@@ -1359,8 +1415,12 @@ var index_default = {
     // proxy-target 400 (measured 2026-12-10 q-bunproxy-promo-0029).
     if (url.pathname === "/favicon.ico") return new Response(null, { status: 204 });
     if (url.pathname === CONFIG.PATH_SCRIPT) {
+      const etag = '"' + overrideVersion() + '"';
+      if ((req.headers.get("If-None-Match") || "").includes(etag)) {
+        return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": "public, max-age=31536000, immutable" } });
+      }
       return new Response(CLIENT_SCRIPT, {
-        headers: { "Content-Type": "application/javascript", "Cache-Control": "public, max-age=3600" }
+        headers: { "Content-Type": "application/javascript", "Cache-Control": "public, max-age=31536000, immutable", "ETag": etag }
       });
     }
     const targetUrl = UrlManager.resolveTarget(url, req);
