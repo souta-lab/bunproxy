@@ -333,7 +333,7 @@ var ContentRewriter = class {
     rewriter.on("head", {
       element(el) {
         const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26d&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=20261210-26e&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
         el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>`, { html: true });
         el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
       }
@@ -597,9 +597,9 @@ var CLIENT_SCRIPT = `
     // (measured 2026-12-10 selftest: direct fetch, then proxified refetch).
     // Rewrite URL attributes in the HTML string before it is parsed.
     function rewriteHtmlUrls(html) {
-        return String(html).replace(/(\s(?:src|href|action|poster|data|formaction)\s*=\s*)(["'])([^"']*)\\2/gi,
+        return String(html).replace(/(\\s(?:src|href|action|poster|data|formaction)\\s*=\\s*)(["'])([^"']*)\\2/gi,
             (m, pre, q, u) => pre + q + proxify(u) + q)
-          .replace(/(\ssrcset\s*=\s*)(["'])([^"']*)\\2/gi,
+          .replace(/(\\ssrcset\\s*=\\s*)(["'])([^"']*)\\2/gi,
             (m, pre, q, u) => pre + q + proxifySrcset(u) + q);
     }
     try {
