@@ -81,6 +81,14 @@ var UrlManager = class {
         if (refTarget) return new URL("." + reqUrl.pathname + reqUrl.search, refTarget).href;
       } catch {
       }
+      // No usable Referer (no-referrer modules/workers): fall back to the
+      // asset-base cookie set when JS/CSS was served (see transform).
+      // Only reached for paths that would otherwise 400.
+      const m = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_base=([^;]+)/);
+      if (m) {
+        try { return new URL("." + reqUrl.pathname + reqUrl.search, decodeURIComponent(m[1])).href; } catch {
+        }
+      }
     }
     if (target) {
       try {
@@ -294,10 +302,19 @@ var ContentRewriter = class {
     }
     if (contentType.includes("text/html")) {
       return this.rewriteHtml(res, targetUrl);
-    } else if (contentType.includes("text/css")) {
-      return this.rewriteCss(res, targetUrl);
-    } else if (contentType.includes("javascript") || contentType.includes("x-javascript")) {
-      return this.rewriteJs(res, targetUrl);
+    } else if (contentType.includes("text/css") || contentType.includes("javascript") || contentType.includes("x-javascript")) {
+      const out = contentType.includes("text/css") ? await this.rewriteCss(res, targetUrl) : await this.rewriteJs(res, targetUrl);
+      // Remember the asset directory so root-level chunk requests with
+      // no Referer, and client-side asset URL remapping, can resolve
+      // against it (GitHub chunks live on github.githubassets.com/assets,
+      // not the page origin). Last-writer-wins heuristic; only consulted
+      // for requests that would otherwise fail.
+      try {
+        const dir = new URL(".", targetUrl).href;
+        const headers = new Headers(out.headers);
+        headers.append("Set-Cookie", `bp_base=${encodeURIComponent(dir)}; Path=/; SameSite=Lax`);
+        return new Response(out.body, { status: out.status, headers });
+      } catch { return out; }
     }
     const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
     return new Response(res.body, { status: res.status, headers });
@@ -544,7 +561,14 @@ var CLIENT_SCRIPT = `
             try {
                 const self = new URL(url, window.location.href);
                 if (self.origin === window.location.origin && !self.pathname.startsWith(CFG.PROXY_PATH) && self.pathname !== "/s_override.js") {
-                    absolute = base.origin + self.pathname + self.search + self.hash;
+                    // Asset chunks (module.css/js) live next to the bundles
+                    // that load them, often on a CDN origin, not the page
+                    // origin; bp_base cookie carries that directory.
+                    const bm = document.cookie.match(/(?:^|;\s*)bp_base=([^;]+)/);
+                    if (bm && /\.(css|js|mjs|wasm|json|map)$/.test(self.pathname)) {
+                        try { absolute = new URL("." + self.pathname, decodeURIComponent(bm[1])).href + self.search + self.hash; }
+                        catch(e) { absolute = base.origin + self.pathname + self.search + self.hash; }
+                    } else absolute = base.origin + self.pathname + self.search + self.hash;
                     return CFG.PROXY_PATH + "?" + CFG.PARAM + "=" + encodeURIComponent(absolute);
                 }
             } catch(e) {}
