@@ -25,6 +25,26 @@ var UrlManager = class {
    */
   static resolveTarget(reqUrl, request) {
     let target = reqUrl.searchParams.get(CONFIG.PARAM_TARGET) || reqUrl.searchParams.get(CONFIG.PARAM_FALLBACK);
+    if (reqUrl.pathname.startsWith(CONFIG.PATH_PROXY + "/") && /\/_\/(js|ss)\//.test(reqUrl.pathname)) {
+      // Path-preserving Closure URL: the pathname IS the upstream path.
+      // The loader re-emits the base URL query, so __proxy_target__ here
+      // points at the base bundle, not this module; pathname wins.
+      let origin = "https://www.youtube.com";
+      try {
+        if (target) origin = new URL(target).origin;
+        else {
+          const ref = new URL(request.headers.get("Referer") || "");
+          const refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK);
+          if (refTarget) origin = new URL(refTarget).origin;
+        }
+      } catch {
+      }
+      const params = new URLSearchParams(reqUrl.search);
+      params.delete(CONFIG.PARAM_TARGET);
+      params.delete(CONFIG.PARAM_FALLBACK);
+      const qs = params.toString();
+      return origin + reqUrl.pathname.slice(CONFIG.PATH_PROXY.length) + (qs ? "?" + qs : "");
+    }
     if (!target && reqUrl.pathname.startsWith(CONFIG.PATH_PROXY + "/") && /\/_\/(js|ss)\//.test(reqUrl.pathname)) {
       // Google Closure loader module URLs constructed client-side from the
       // path-preserving base (see wrap): /proxy/s/_/.../_/js/k=... with no
