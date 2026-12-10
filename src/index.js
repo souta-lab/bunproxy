@@ -350,6 +350,68 @@ var HeaderManager = class {
     return { headers: cleaned, initCookies };
   }
 };
+
+// Worker-realm bootstrap (q-bunproxy-promo-0050): a dedicated/shared
+// worker script served through /proxy runs in a realm the page override
+// cannot reach, and its response carried no CSP, so absolute
+// importScripts/fetch/XHR URLs inside the worker went DIRECT (measured:
+// absImport succeeded against jsDelivr, fetch/XHR to example.com were
+// attempted, only CORS saved the response). Relative importScripts
+// resolved against the /proxy path and only survived via the q-0049
+// root-chunk 302. Prepend a guard to every rewritten JS body: it is a
+// no-op in documents (typeof document) and in blob/data workers (no
+// __proxy_target__ in location; those inherit the page CSP), and in a
+// proxied worker it wraps importScripts/fetch/XHR/Worker/EventSource/
+// WebSocket/sendBeacon so every URL is resolved against the UPSTREAM
+// target (relative and root-absolute alike) and re-proxified with bpv
+// stamped on JS/CSS. A proxy-origin path the worker constructed itself
+// (Squoosh: new URL("/c/<codec>.wasm", moduleUri)) is read as the
+// upstream path it names. Non-literal dynamic import() cannot be
+// wrapped; the CSP header rewriteJs adds to JS responses is the
+// backstop there (CSP on a page script response is ignored; on a
+// worker script it governs the worker realm).
+function workerBootScript(bpv) {
+  return ";(()=>{try{" +
+  "var g=globalThis;if(g.__bpWorkerBoot||typeof document!==\"undefined\")return;" +
+  "var dw=typeof DedicatedWorkerGlobalScope!==\"undefined\"&&g instanceof DedicatedWorkerGlobalScope;" +
+  "var sw=typeof SharedWorkerGlobalScope!==\"undefined\"&&g instanceof SharedWorkerGlobalScope;" +
+  "var classic=typeof importScripts===\"function\"&&typeof ServiceWorkerGlobalScope===\"undefined\";" +
+  "if(!dw&&!sw&&!classic)return;var loc=g.location;if(!loc||!/^https?:$/.test(loc.protocol))return;" +
+  "var target=new URLSearchParams(loc.search).get(\"__proxy_target__\");if(!target)return;" +
+  "var base;try{base=new URL(target)}catch(e){return}g.__bpWorkerBoot=1;" +
+  "var BPV=\"" + bpv + "\";" +
+  "var px=function(u){if(u==null)return u;var s=String(u);" +
+  "if(/^(data:|blob:|about:|javascript:)/i.test(s))return s;" +
+  "try{var abs;" +
+  "if(/^https?:\\/\\//i.test(s)){abs=new URL(s);" +
+  "if(abs.origin===loc.origin){if(abs.pathname===\"/proxy\"||abs.pathname.indexOf(\"/proxy/\")===0)return s;" +
+  "abs=new URL(abs.pathname+abs.search,base);}}" +
+  "else if(s.indexOf(\"//\")===0){abs=new URL(base.protocol+s);}" +
+  "else{abs=new URL(s,base);}" +
+  "var stamp=/\\.(js|mjs|css)$/i.test(abs.pathname)||/\\/_\\/(js|ss)\\//.test(abs.pathname)?\"&bpv=\"+BPV:\"\";" +
+  "var path=/\\/_\\/(js|ss)\\//.test(abs.pathname)?\"/proxy\"+abs.pathname:\"/proxy\";" +
+  "return path+\"?__proxy_target__=\"+encodeURIComponent(abs.href)+stamp;" +
+  "}catch(e){return s}};" +
+  "if(typeof importScripts===\"function\"){var oi=importScripts;g.importScripts=function(){return oi.apply(null,[].map.call(arguments,px));};}" +
+  "if(typeof g.fetch===\"function\"){var of=g.fetch.bind(g);g.fetch=function(input,init){" +
+  "if(typeof input===\"string\"||input instanceof URL)return of(px(input),init);" +
+  "if(input&&typeof input.url===\"string\"){try{return of(new Request(px(input.url),input),init);}catch(e){}}" +
+  "return of(input,init);};}" +
+  "if(typeof g.XMLHttpRequest===\"function\"){var ox=g.XMLHttpRequest.prototype.open;" +
+  "g.XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return ox.apply(this,arguments);};}" +
+  "var wrapCtor=function(name){var O=g[name];if(typeof O!==\"function\")return;" +
+  "var W=function(u,o){return o!==undefined?new O(px(u),o):new O(px(u));};W.prototype=O.prototype;g[name]=W;};" +
+  "wrapCtor(\"Worker\");wrapCtor(\"SharedWorker\");wrapCtor(\"EventSource\");" +
+  "if(typeof g.WebSocket===\"function\"){var ow=g.WebSocket;var WS=function(u,pr){var s=String(u);" +
+  "try{var abs=new URL(s,base);if(/^wss?:$/.test(abs.protocol)&&abs.host!==loc.host){" +
+  "var http=(abs.protocol===\"wss:\"?\"https:\":\"http:\")+\"//\"+abs.host+abs.pathname+abs.search;" +
+  "s=(loc.protocol===\"https:\"?\"wss://\":\"ws://\")+loc.host+\"/proxy?__proxy_target__=\"+encodeURIComponent(http);}}catch(e){}" +
+  "return pr!==undefined?new ow(s,pr):new ow(s);};" +
+  "WS.prototype=ow.prototype;WS.CONNECTING=0;WS.OPEN=1;WS.CLOSING=2;WS.CLOSED=3;g.WebSocket=WS;}" +
+  "if(g.navigator&&typeof g.navigator.sendBeacon===\"function\"){var ob=g.navigator.sendBeacon.bind(g.navigator);" +
+  "try{g.navigator.sendBeacon=function(u,d){return ob(px(u),d);};}catch(e){}}" +
+  "}catch(e){}})();\n";
+}
 var ContentRewriter = class {
   static {
     __name(this, "ContentRewriter");
@@ -623,7 +685,14 @@ var ContentRewriter = class {
     rewritten = rewritten.replace(/(?<![\w$.])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, (match, url) => {
       return isSpecifier(url) ? `import("${UrlManager.proxify(url, targetUrl)}")` : match;
     });
+    // Worker-realm guard + CSP backstop (q-bunproxy-promo-0050, see
+    // workerBootScript). The CSP mirrors the HTML one; on a document
+    // script response browsers ignore it, on a worker script it
+    // governs the worker realm (absolute dynamic import() and any
+    // unwrapped path stay self-only instead of leaking direct).
+    rewritten = workerBootScript(rewriteVersion()) + rewritten;
     const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv);
+    headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob: data:; connect-src 'self' blob: data:; img-src 'self' data: blob:");
     return new Response(rewritten, { status: res.status, headers });
   }
 };
@@ -636,7 +705,7 @@ var ContentRewriter = class {
 // cached client script can never keep stamping an old bpv.
 function rewriteVersion() {
   const parts = [ContentRewriter.rewriteJs, ContentRewriter.rewriteCss,
-    UrlManager.proxify, UrlManager.wrap].map((f) => String(f));
+    UrlManager.proxify, UrlManager.wrap, workerBootScript].map((f) => String(f));
   parts.push(CONFIG.PATH_PROXY, CONFIG.PARAM_TARGET, CONFIG.PARAM_BPV);
   const text = parts.join("\0");
   let h = 0x811c9dc5;
