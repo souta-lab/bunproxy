@@ -529,7 +529,7 @@ var ContentRewriter = class {
   static {
     __name(this, "ContentRewriter");
   }
-  static async transform(res, targetUrl, bpv, isTopDoc = false) {
+  static async transform(res, targetUrl, bpv, isTopDoc = false, secDest = null) {
     // Redirect rewrite: with redirect:"manual" the upstream 3xx used to be
     // passed through untouched, so the browser followed Location OUTSIDE
     // the proxy (google.com/sorry, googlevideo, m->desktop, ...). Rewrite
@@ -562,6 +562,17 @@ var ContentRewriter = class {
     }
     if (contentType.includes("text/html")) {
       return this.rewriteHtml(res, targetUrl, isTopDoc);
+    } else if ((contentType.includes("javascript") || contentType.includes("x-javascript")) && secDest === "empty") {
+      // XHR/fetch-read .js is data, not a script (q-bunproxy-promo-0065):
+      // Photopea loads code/lang/25.js via XHR and parses the body as a
+      // bracket-table text; the JS boot prefix rewriteJs prepends broke
+      // the language table, leaving init stuck on "Loading" with dialog
+      // definitions missing. Script/worker/module loads carry
+      // Sec-Fetch-Dest script/worker and still get the rewrite; an
+      // empty dest means the page reads the bytes itself, so serve
+      // them untouched.
+      const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+      return new Response(res.body, { status: res.status, headers });
     } else if (contentType.includes("text/css") || contentType.includes("javascript") || contentType.includes("x-javascript")) {
       const out = contentType.includes("text/css") ? await this.rewriteCss(res, targetUrl, bpv) : await this.rewriteJs(res, targetUrl, bpv);
       // Remember the asset directory so root-level chunk requests with
@@ -2280,8 +2291,26 @@ var index_default = {
         upstreamReqInit.headers.set("Content-Length", String(bodyConf.byteLength));
       }
     }
+    // unpkg edge cache (q-bunproxy-promo-0065): anycode.dev fires ~36
+    // unpkg metadata fetches at startup; Azure Front Door throttles the
+    // shared Worker egress with 403 text/html in windows longer than
+    // the jittered retry below can span (measured 403x20 + refetch
+    // 3/3 403, while a single curl answers 200). Cache successful
+    // unpkg GETs at the edge so repeat loads/refetches never reach
+    // upstream; only 200 non-HTML is stored, so a throttle page can
+    // never poison the cache. Version-pinned paths are immutable in
+    // practice (long TTL); ?meta / unversioned stay short.
+    const unpkgCacheKey = (() => {
+      try {
+        const tu = new URL(targetUrl);
+        if (req.method !== "GET" || !/(^|\.)unpkg\.com$/.test(tu.hostname)) return null;
+        tu.searchParams.delete(CONFIG.PARAM_BPV);
+        return new Request(tu.href);
+      } catch { return null; }
+    })();
     try {
-      let res = await fetch(targetUrl, upstreamReqInit);
+      let res = unpkgCacheKey ? await caches.default.match(unpkgCacheKey).catch(() => null) : null;
+      if (!res) res = await fetch(targetUrl, upstreamReqInit);
       // Sorry avoidance (q-bunproxy-promo-0018, measured 2026-12-10):
       // YouTube answers a probabilistic share of Worker-egress watch/m
       // requests with 302 -> google.com/sorry (baseline 2/6, browser-header
@@ -2312,7 +2341,7 @@ var index_default = {
               headers: HeaderManager.prepareRequest(req.headers, embedUrl, req.url),
               redirect: "manual"
             });
-            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc);
+            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
           }
         }
       }
@@ -2342,12 +2371,24 @@ var index_default = {
       // load answered 200. Jittered escalating retries spread the
       // re-burst over ~7s worst case; real 403s keep their response
       // after the last attempt.
-      for (let attempt = 0; attempt < 3 && req.method === "GET" && res.status === 403 &&
+      for (let attempt = 0; attempt < 4 && req.method === "GET" && res.status === 403 &&
           (res.headers.get("Content-Type") || "").includes("text/html") &&
           !/^(document|iframe|frame)$/.test(req.headers.get("Sec-Fetch-Dest") || ""); attempt++) {
         try { if (res.body) await res.body.cancel(); } catch {}
         await new Promise(r => setTimeout(r, 600 * (attempt + 1) + Math.random() * 900));
         res = await fetch(targetUrl, upstreamReqInit);
+      }
+      if (unpkgCacheKey && res.status === 200 &&
+          !(res.headers.get("Content-Type") || "").includes("text/html")) {
+        try {
+          const pinned = /@\d+\.\d+\.\d+/.test(new URL(targetUrl).pathname);
+          const ttl = pinned ? 86400 : 300;
+          const cacheHeaders = new Headers(res.headers);
+          cacheHeaders.set("Cache-Control", `public, s-maxage=${ttl}`);
+          cacheHeaders.delete("Set-Cookie");
+          const toCache = new Response(res.clone().body, { status: 200, headers: cacheHeaders });
+          if (ctx && ctx.waitUntil) ctx.waitUntil(caches.default.put(unpkgCacheKey, toCache).catch(() => {}));
+        } catch {}
       }
       // Root-level asset re-resolution (q-bunproxy-promo-0042): a
       // single-segment asset target (github.com/fallback-*.webp,
@@ -2405,7 +2446,7 @@ var index_default = {
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
               if (retryRes.status === 200 && !ct.includes("text/html")) {
                 try { if (res.body) await res.body.cancel(); } catch {}
-                return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV));
+                return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               }
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
@@ -2467,13 +2508,13 @@ var index_default = {
               const ext = rootAsset[2].toLowerCase();
               const typeOk = retryRes.status !== 404 && !ct.includes("text/html") &&
                 (ext !== "css" || ct.includes("text/css"));
-              if (typeOk) return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV));
+              if (typeOk) return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
           }
         } catch {}
       }
-      return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc);
+      return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
     } catch (e) {
       return new Response(`Proxy Error: ${String(e)}`, { status: 502 });
     }
