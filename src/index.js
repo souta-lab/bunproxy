@@ -677,6 +677,17 @@ var CLIENT_SCRIPT = `
         if (!url || SKIP_RE.test(url)) return input;
         if (url.includes(CFG.PROXY_PATH + "?" + CFG.PARAM)) return input;
         try { if (new URL(url, window.location.href).pathname.startsWith(CFG.PROXY_PATH + "/")) return input; } catch(e) {}
+        // The proxy's own script is same-origin but not a target-origin
+        // path. Exempting it only from the remap below still let the
+        // generic absolute-URL wrap turn fetch(scriptSrc) into
+        // /proxy?__proxy_target__=<own origin>/s_override.js, and the
+        // Worker fetching its own zone answered 522 (measured q-0040
+        // probe40, 9/9 loads). Other same-origin paths keep the remap
+        // (YouTube /youtubei built from location.origin, asset chunks).
+        try {
+            const selfU = new URL(url, window.location.href);
+            if (selfU.origin === window.location.origin && selfU.pathname === "/s_override.js") return input;
+        } catch(e) {}
         try {
             const base = new URL(currentTarget);
             let absolute;
@@ -1082,6 +1093,16 @@ function overrideVersion() {
   return "bp" + h.toString(16).padStart(8, "0");
 }
 
+function serveOverride(req) {
+  const etag = '"' + overrideVersion() + '"';
+  if ((req.headers.get("If-None-Match") || "").includes(etag)) {
+    return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": "public, max-age=31536000, immutable" } });
+  }
+  return new Response(CLIENT_SCRIPT, {
+    headers: { "Content-Type": "application/javascript", "Cache-Control": "public, max-age=31536000, immutable", "ETag": etag }
+  });
+}
+
 function serveRoot() {
   return new Response(`
     <!DOCTYPE html>
@@ -1419,19 +1440,36 @@ var index_default = {
     // whose icon links were dropped/rewritten; answer 204 instead of a
     // proxy-target 400 (measured 2026-12-10 q-bunproxy-promo-0029).
     if (url.pathname === "/favicon.ico") return new Response(null, { status: 204 });
-    if (url.pathname === CONFIG.PATH_SCRIPT) {
-      const etag = '"' + overrideVersion() + '"';
-      if ((req.headers.get("If-None-Match") || "").includes(etag)) {
-        return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": "public, max-age=31536000, immutable" } });
-      }
-      return new Response(CLIENT_SCRIPT, {
-        headers: { "Content-Type": "application/javascript", "Cache-Control": "public, max-age=31536000, immutable", "ETag": etag }
-      });
-    }
-    const targetUrl = UrlManager.resolveTarget(url, req);
+    if (url.pathname === CONFIG.PATH_SCRIPT) return serveOverride(req);
+    let targetUrl = UrlManager.resolveTarget(url, req);
     if (!targetUrl) {
       return new Response("Invalid or Missing Target URL", { status: 400 });
     }
+    // Self-target guard (q-bunproxy-promo-0043): a target on one of
+    // this Worker's own hosts (stale cached client script, mirror
+    // domain script URL, hand-built link) must never be fetched
+    // upstream -- the Worker fetching its own zone answers 522.
+    // Serve own routes internally and unwrap nested /proxy targets.
+    const SELF_HOSTS = new Set(["bunproxy.s0u7a.f5.si", "proxy.s0u7a.f5.si", "go.s0u7a.f5.si", "web.s0u7a.f5.si", "bunproxy.s0u7a.net", url.hostname]);
+    for (let depth = 0; depth < 4; depth++) {
+      let tu;
+      try { tu = new URL(targetUrl); } catch { break; }
+      if (!SELF_HOSTS.has(tu.hostname)) break;
+      if (tu.pathname === CONFIG.PATH_SCRIPT) return serveOverride(req);
+      if (tu.pathname === "/") return serveRoot();
+      if (tu.pathname === "/favicon.ico" || tu.pathname.startsWith("/cdn-cgi/"))
+        return new Response(null, { status: 204 });
+      const inner = tu.searchParams.get(CONFIG.PARAM_TARGET) || tu.searchParams.get(CONFIG.PARAM_FALLBACK);
+      if ((tu.pathname === CONFIG.PATH_PROXY || tu.pathname.startsWith(CONFIG.PATH_PROXY + "/")) && inner) {
+        targetUrl = inner;
+        continue;
+      }
+      return new Response("Self-target URL is not proxied", { status: 400 });
+    }
+    try {
+      if (SELF_HOSTS.has(new URL(targetUrl).hostname))
+        return new Response("Self-target URL is not proxied", { status: 400 });
+    } catch {}
     if (isBlockedTarget(targetUrl)) {
       return new Response("Blocked Target URL", { status: 403 });
     }
