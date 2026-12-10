@@ -419,7 +419,17 @@ var HeaderManager = class {
 // backstop there (CSP on a page script response is ignored; on a
 // worker script it governs the worker realm).
 function workerBootScript(bpv) {
-  return ";(()=>{try{" +
+  // The boot is shipped base64+eval with NO semicolon in the prefix
+  // (q-bunproxy-promo-0057): Photopea parses its own bundle text as a
+  // string table, and the plain prepended boot shifted that table --
+  // home-screen buttons rendered boot fragments ("var base",
+  // "if(abs.origin...") instead of labels, layout collapsed. Measured:
+  // proxied pp/ext/DBS bundles were byte-identical to direct once the
+  // boot prefix was stripped, so the prefix was the only delta. A
+  // semicolon-free block prefix keeps segment indices intact. The bpv
+  // stays plain text outside the encoding so the client-side
+  // BP_BOOT.replace("__BPV__", ...) keeps working.
+  const boot = "(()=>{try{" +
   "var g=globalThis;if(g.__bpWorkerBoot||typeof document!==\"undefined\")return;" +
   "var dw=typeof DedicatedWorkerGlobalScope!==\"undefined\"&&g instanceof DedicatedWorkerGlobalScope;" +
   "var sw=typeof SharedWorkerGlobalScope!==\"undefined\"&&g instanceof SharedWorkerGlobalScope;" +
@@ -428,7 +438,7 @@ function workerBootScript(bpv) {
   "var target=g.__bpBaseOverride||new URLSearchParams(loc.search).get(\"__proxy_target__\");if(!target)return;" +
   "if(!/^https?:$/.test(loc.protocol)&&!g.__bpBaseOverride)return;" +
   "var base;try{base=new URL(target)}catch(e){return}g.__bpWorkerBoot=1;" +
-  "var BPV=\"" + bpv + "\";" +
+  "var BPV=g.__bpBpv;" +
   "var px=function(u){if(u==null)return u;var s=String(u);" +
   "if(/^(data:|blob:|about:|javascript:)/i.test(s))return s;" +
   "try{var abs;" +
@@ -461,7 +471,8 @@ function workerBootScript(bpv) {
   "WS.prototype=ow.prototype;WS.CONNECTING=0;WS.OPEN=1;WS.CLOSING=2;WS.CLOSED=3;g.WebSocket=WS;}" +
   "if(g.navigator&&typeof g.navigator.sendBeacon===\"function\"){var ob=g.navigator.sendBeacon.bind(g.navigator);" +
   "try{g.navigator.sendBeacon=function(u,d){return ob(px(u),d);};}catch(e){}}" +
-  "}catch(e){}})();\n";
+  "}catch(e){}})();";
+  return "{eval((globalThis.__bpBpv=\"" + bpv + "\",atob(\"" + btoa(boot) + "\")))}\n";
 }
 var ContentRewriter = class {
   static {
@@ -719,7 +730,17 @@ var ContentRewriter = class {
             !/javascript|ecmascript/.test(inlineScriptType)) return;
         inlineScriptBuf += t.text;
         if (!t.lastInTextNode) { t.remove(); return; }
-        t.replace(inlineScriptBuf.replace(/(?<![\w$.])import\s*\(/g, "__bpDynImport("), { html: true });
+        // Static import/export-from specifiers too (q-bunproxy-promo-0057:
+        // vscode.dev's inline module does `import{...}from"https://main.
+        // vscode-cdn.net/.../workbench.web.main.internal.js"` with no
+        // whitespace; it went direct, CSP blocked it, blank page). Same
+        // path-like guard as rewriteJs; bare specifiers stay for importmap.
+        const isSpec = (u) => /^(\.\/|\.\.\/|\/|https?:\/\/)/.test(u) && !/\s/.test(u);
+        const out = inlineScriptBuf
+          .replace(/(?<![\w$.])(from|import)\s*['"]([^'"]+)['"]/g, (m, sep, url) =>
+            isSpec(url) ? `${sep} "${UrlManager.proxify(url, targetUrl)}"` : m)
+          .replace(/(?<![\w$.])import\s*\(/g, "__bpDynImport(");
+        t.replace(out, { html: true });
         inlineScriptBuf = "";
       }
     });
@@ -772,7 +793,9 @@ var ContentRewriter = class {
     // the next quote, breaking the whole script with a SyntaxError),
     // whitespace between keyword and quote, and a path-like specifier.
     const isSpecifier = (u) => /^(\.\/|\.\.\/|\/|https?:\/\/)/.test(u) && !/\s/.test(u);
-    let rewritten = text.replace(/(?<![\w$.])(from|import)\s+['"]([^'"]+)['"]/g, (match, sep, url) => {
+    // \s* not \s+: minified ESM writes from"https://..." with no space
+    // (vscode.dev workbench, q-bunproxy-promo-0057).
+    let rewritten = text.replace(/(?<![\w$.])(from|import)\s*['"]([^'"]+)['"]/g, (match, sep, url) => {
       return isSpecifier(url) ? `${sep} "${UrlManager.proxify(url, targetUrl)}"` : match;
     });
     rewritten = rewritten.replace(/(?<![\w$.])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, (match, url) => {
