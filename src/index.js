@@ -67,6 +67,27 @@ var UrlManager = class {
       }
     }
     if (!target && reqUrl.pathname !== "/" && reqUrl.pathname !== CONFIG.PATH_SCRIPT && reqUrl.pathname !== "/favicon.ico") {
+      // Virtual-path reload recovery (q-bunproxy-promo-0053): the
+      // client guard replaceStates /proxy?__proxy_target__=<upstream>
+      // to the upstream pathname, so reload / SPA-route reload arrives
+      // here as a bare upstream path. The bp_page cookie (set on every
+      // HTML response) names the last page's origin; a navigation
+      // request for any path is that site's route, and an exact
+      // pathname match is accepted even without Sec-Fetch headers.
+      // Non-navigation asset requests keep the Referer/bp_base
+      // recovery below, so chunk resolution cannot be hijacked by a
+      // stale bp_page from another tab.
+      try {
+        const pm = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_page=([^;]+)/);
+        if (pm) {
+          const bpPage = new URL(decodeURIComponent(pm[1]));
+          const isNav = request.headers.get("Sec-Fetch-Dest") === "document" ||
+            request.headers.get("Sec-Fetch-Mode") === "navigate";
+          if (isNav || reqUrl.pathname === bpPage.pathname)
+            return bpPage.origin + reqUrl.pathname + reqUrl.search;
+        }
+      } catch {
+      }
       // Delayed-chunk recovery: a module served from /proxy?__proxy_target__=
       // has import.meta.url on the proxy origin, so relative chunk imports
       // resolve to the proxy root (/<chunk>.js -> 400; GitHub wp-runtime /
@@ -518,6 +539,16 @@ var ContentRewriter = class {
       for (const [dir, count] of dirCounts) if (count > bestCount) { bestDir = dir; bestCount = count; }
       if (bestDir) headers.append("Set-Cookie", `bp_base=${encodeURIComponent(bestDir)}; Path=/; SameSite=Lax`);
     } catch {}
+    // Remember the page target for virtual-path reloads
+    // (q-bunproxy-promo-0053): the client guard replaceStates the
+    // visible URL to the upstream path, so a reload arrives as
+    // /monaco-editor/ with no __proxy_target__ and no Referer target.
+    // bp_page names the last HTML page served; resolveTarget uses it
+    // only for navigation requests (or an exact pathname match), so
+    // asset fallback heuristics are untouched.
+    try {
+      headers.append("Set-Cookie", `bp_page=${encodeURIComponent(targetUrl)}; Path=/; SameSite=Lax`);
+    } catch {}
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
       element(el) {
@@ -575,13 +606,23 @@ var ContentRewriter = class {
         });
         const srcset = el.getAttribute("srcset");
         if (srcset) {
-          el.setAttribute("srcset", srcset.split(",").map((part) => {
-            const tokens = part.trim().split(/\s+/);
-            if (!tokens[0]) return part;
-            if (/^(data:|blob:)/i.test(tokens[0])) return part;
-            tokens[0] = UrlManager.proxify(decodeEntities(tokens[0]), targetUrl);
-            return tokens.join(" ");
-          }).join(", "));
+          // Same data:-safe candidate parsing as client proxifySrcset
+          // (q-bunproxy-promo-0053): split(",") destroys data: URLs
+          // such as the "data:,x" feature-test srcset.
+          const out = [];
+          let rest = srcset.trim();
+          let ok = true;
+          while (rest) {
+            const m = rest.match(/^([^\s]+)(?:\s+(\d+w|\d+h|[\d.]+x))?\s*(?:,|$)/);
+            if (!m) { ok = false; break; }
+            let url = m[1];
+            if (!m[2] && url.endsWith(",") && !/^data:/i.test(url))
+              url = url.slice(0, -1);
+            out.push((/^(data:|blob:)/i.test(url) ? url
+              : UrlManager.proxify(decodeEntities(url), targetUrl)) + (m[2] ? " " + m[2] : ""));
+            rest = rest.slice(m[0].length).trim();
+          }
+          if (ok) el.setAttribute("srcset", out.join(", "));
         }
       }
     };
@@ -750,6 +791,92 @@ var CLIENT_SCRIPT = `
             currentTarget = u.searchParams.get(CFG.PARAM) || sessionStorage.getItem("p_target");
         }
         if (currentTarget) sessionStorage.setItem("p_target", currentTarget);
+    } catch(e) {}
+
+    // Virtual pathname (q-bunproxy-promo-0053): a proxied page lives at
+    // /proxy?__proxy_target__=<upstream>, so location.pathname is always
+    // "/proxy" and location.search is the proxy param, not the site's.
+    // Client routers read exactly those: Monaco's official site compares
+    // new URL("./", location.href).pathname ("/") with
+    // location.pathname ("/proxy"), every route misses, and it renders
+    // "Page does not exist" (measured 2026-12-11). Relative URLs the
+    // site resolves against location also lose their directory
+    // (Monaco's AMD loader requested /node_modules/monaco-editor/...
+    // instead of /monaco-editor/node_modules/... -> 404 x8). Rewrite
+    // the visible URL to the upstream path+search+hash with
+    // replaceState before site scripts run: pathname/search/hash and
+    // relative resolution become the site's own, while every hooked
+    // fetch/XHR/element URL still proxifies against currentTarget.
+    // Root targets (pathname "/") are excluded: "/" is the BunProxy
+    // landing page, so a reload there must not land on the last site;
+    // root SPAs (Squoosh) already route from /proxy. Reload of a
+    // virtual path is recovered server-side via the bp_page cookie
+    // (see resolveTarget). location.origin/host stay the proxy's --
+    // that part cannot be virtualized without breaking same-origin
+    // resource loading, and origin-built API URLs are already remapped
+    // by proxify.
+    function bpVirtualUrl(u) {
+        try {
+            const t = new URL(u);
+            if (t.pathname === "/") return "";
+            return t.pathname + t.search + t.hash;
+        } catch(e) { return ""; }
+    }
+    try {
+        if (currentTarget &&
+            (window.location.pathname === CFG.PROXY_PATH ||
+             window.location.pathname.startsWith(CFG.PROXY_PATH + "/"))) {
+            const v = bpVirtualUrl(currentTarget);
+            if (v) history.replaceState(history.state, "", v);
+        }
+    } catch(e) {}
+    // History hooks: an SPA router pushing its own absolute upstream
+    // URL (https://github.com/...) would throw a cross-origin
+    // SecurityError, and pushing a server-rewritten /proxy?... href
+    // would put pathname back to /proxy and break the router it just
+    // navigated. Virtualize both forms to the upstream path, and keep
+    // currentTarget tracking the route so relative proxify resolution
+    // follows SPA navigation. Relative/path-only pushes already
+    // resolve against the virtual path and pass through unchanged.
+    try {
+        const origPushState = history.pushState.bind(history);
+        const origReplaceState = history.replaceState.bind(history);
+        const bpSetTarget = function(u) {
+            currentTarget = u;
+            try { sessionStorage.setItem("p_target", u); } catch(e) {}
+        };
+        const bpHistUrl = function(url) {
+            if (url == null || url === "") return url;
+            try {
+                const abs = new URL(String(url), window.location.href);
+                const inner = abs.searchParams.get(CFG.PARAM);
+                if (abs.origin === window.location.origin && inner) {
+                    const v = bpVirtualUrl(inner);
+                    if (v) { bpSetTarget(inner); return v; }
+                    return url;
+                }
+                if (/^https?:$/.test(abs.protocol) &&
+                    abs.origin !== window.location.origin &&
+                    currentTarget &&
+                    abs.origin === new URL(currentTarget).origin) {
+                    const v = bpVirtualUrl(abs.href);
+                    if (v) { bpSetTarget(abs.href); return v; }
+                    return url;
+                }
+                if (abs.origin === window.location.origin && currentTarget &&
+                    abs.pathname !== CFG.PROXY_PATH &&
+                    !abs.pathname.startsWith(CFG.PROXY_PATH + "/")) {
+                    bpSetTarget(new URL(currentTarget).origin + abs.pathname + abs.search);
+                }
+            } catch(e) {}
+            return url;
+        };
+        history.pushState = function(state, title, url) {
+            return origPushState(state, title, bpHistUrl(url));
+        };
+        history.replaceState = function(state, title, url) {
+            return origReplaceState(state, title, bpHistUrl(url));
+        };
     } catch(e) {}
 
     // --- Hardening & Overrides ---
@@ -955,12 +1082,27 @@ var CLIENT_SCRIPT = `
     }
     function proxifySrcset(value) {
         if (!value) return value;
-        return String(value).split(",").map(part => {
-            const tokens = part.trim().split(/\\s+/);
-            if (!tokens[0] || SKIP_RE.test(tokens[0])) return part;
-            tokens[0] = proxify(tokens[0]);
-            return tokens.join(" ");
-        }).join(", ");
+        // Parse candidates without splitting inside data: URLs: a
+        // naive split(",") turned Squoosh's feature-test
+        // srcset="data:,x" into "data:, /proxy?.../x", the browser
+        // fetched the bare "data:" candidate (ERR_INVALID_URL,
+        // measured 2026-12-11 q-bunproxy-promo-0053) and the
+        // avif/webp support probe read the wrong candidate. A
+        // candidate URL is one whitespace-free token (data URIs
+        // included, commas and all), optionally followed by a
+        // w/h/x descriptor and a comma separator.
+        const out = [];
+        let rest = String(value).trim();
+        while (rest) {
+            const m = rest.match(/^([^\\s]+)(?:\\s+(\\d+w|\\d+h|[\\d.]+x))?\\s*(?:,|$)/);
+            if (!m) return value;
+            let url = m[1];
+            if (!m[2] && url.endsWith(",") && !/^data:/i.test(url))
+                url = url.slice(0, -1);
+            out.push((SKIP_RE.test(url) ? url : proxify(url)) + (m[2] ? " " + m[2] : ""));
+            rest = rest.slice(m[0].length).trim();
+        }
+        return out.join(", ");
     }
 
     // --- Interceptors ---
