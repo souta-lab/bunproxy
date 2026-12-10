@@ -2303,7 +2303,7 @@ var index_default = {
     const unpkgCacheKey = (() => {
       try {
         const tu = new URL(targetUrl);
-        if (req.method !== "GET" || !/(^|\.)unpkg\.com$/.test(tu.hostname)) return null;
+        if (req.method !== "GET" || !/(^|\.)(unpkg\.com|vscode-unpkg\.net)$/.test(tu.hostname)) return null;
         tu.searchParams.delete(CONFIG.PARAM_BPV);
         return new Request(tu.href);
       } catch { return null; }
