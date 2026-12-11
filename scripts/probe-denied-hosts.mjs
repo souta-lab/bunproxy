@@ -64,10 +64,19 @@ const REGISTERED = [
   ["https://codeberg.org/", ["EXPLAINED", "OK"]],
   ["https://opendev.org/", ["EXPLAINED", "OK"]],
 ];
+// [target, reviewed RAW classes]: a RAW class listed here was already
+// reviewed and rejected for registration, so it no longer raises
+// NOTICE; any other RAW class still does.
 const NEGATIVE = [
-  "https://www.stackoverflow.com/questions", // 302 -> apex (covered)
-  "https://www.phoronix.com/",
-  "https://www.nytimes.com/",
+  ["https://www.stackoverflow.com/questions", []], // 302 -> apex (covered)
+  // q-0089: curl-UA nav draws RAW-CHALLENGE through the proxy, but the
+  // identical split holds direct (PC home line + VM: curl UA 403
+  // challenge, browser UA 200 real page both ways; fresh headless
+  // Chrome stuck on the challenge direct AND proxied). No proxied-only
+  // differential, so registration was rejected and this stays a
+  // negative control with the reviewed class recorded.
+  ["https://www.phoronix.com/", ["RAW-CHALLENGE"]],
+  ["https://www.nytimes.com/", []],
 ];
 const SANITY = ["https://example.com/"];
 // Must never come back EXPLAINED (1 round each).
@@ -168,7 +177,8 @@ async function probe(kind, target, expected, rounds, fetchKind = "nav") {
     else if (!classes.includes("EXPLAINED")) verdict = "DORMANT";
   } else if (kind === "negative") {
     if (classes.some((c) => c.startsWith("EXPLAINED"))) verdict = "ALERT";
-    else if (classes.some((c) => c.startsWith("RAW-"))) verdict = "NOTICE";
+    else if (classes.some((c) => c.startsWith("RAW-") &&
+             !(expected || []).includes(c))) verdict = "NOTICE";
   } else if (kind === "never-explained") {
     if (classes.some((c) => c.startsWith("EXPLAINED"))) verdict = "ALERT";
   } else if (kind === "sanity") {
@@ -189,7 +199,8 @@ async function probe(kind, target, expected, rounds, fetchKind = "nav") {
 
 for (const [target, expected] of REGISTERED)
   await probe("registered", target, expected, ROUNDS);
-for (const target of NEGATIVE) await probe("negative", target, null, ROUNDS);
+for (const [target, reviewed] of NEGATIVE)
+  await probe("negative", target, reviewed, ROUNDS);
 for (const [fetchKind, target] of NEVER_EXPLAINED)
   await probe("never-explained", target, null, 1, fetchKind);
 for (const target of SANITY) await probe("sanity", target, null, 1);
