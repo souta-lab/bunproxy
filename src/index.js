@@ -1106,7 +1106,25 @@ var ContentRewriter = class {
       const location = res.headers.get("Location");
       if (location) {
         const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "no-store", null, targetUrl);
-        headers.set("Location", UrlManager.proxify(location, targetUrl));
+        // Self-host redirect unwrap (q-bunproxy-promo-0078): Anubis
+        // pass-challenge redirects to the redir URL the browser saw,
+        // i.e. this proxy's virtual path (bunproxy.../pub/...).
+        // Proxifying that verbatim made the target a self-host URL
+        // and the self-target guard answered 400 (kernel measured).
+        // A self-host Location is really the upstream path on the
+        // current target origin; a self /proxy Location unwraps to
+        // its embedded target.
+        let loc = location;
+        try {
+          const lu = new URL(location, targetUrl);
+          if (["bunproxy.s0u7a.f5.si", "proxy.s0u7a.f5.si", "go.s0u7a.f5.si", "web.s0u7a.f5.si", "bunproxy.s0u7a.net"].includes(lu.hostname)) {
+            const inner = lu.searchParams.get(CONFIG.PARAM_TARGET) || lu.searchParams.get(CONFIG.PARAM_FALLBACK);
+            loc = (lu.pathname === CONFIG.PATH_PROXY && inner)
+              ? inner
+              : new URL(targetUrl).origin + lu.pathname + lu.search + lu.hash;
+          }
+        } catch {}
+        headers.set("Location", UrlManager.proxify(loc, targetUrl));
         return new Response(res.body, { status: res.status, headers });
       }
     }
