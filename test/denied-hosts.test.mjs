@@ -5,7 +5,10 @@
 // *.dl.sourceforge.net, www.stackoverflow.com) so registry drift
 // fails loudly. Run: node test/denied-hosts.test.mjs
 import { loadWorkerFns } from "./_grab.mjs";
-const { bpUpstreamDeniedPage: fn } = loadWorkerFns();
+const { bpUpstreamDeniedPage: fn, config } = loadWorkerFns();
+// Leak probe (q-0101): param names derived from src CONFIG via _grab,
+// so a src rename cannot leave this check guarding stale literals.
+const LEAK_Q=Object.values(config).map((v,k)=>v+"=leaksecret"+k).join("&");
 const req=(m,h)=>new Request("https://bunproxy.s0u7a.net/proxy",{method:m,headers:h});
 const res=(s,b,h={})=>new Response(b,{status:s,headers:{"Content-Type":"text/html; charset=UTF-8",...h}});
 const NAV={"Sec-Fetch-Dest":"document","Sec-Fetch-Mode":"navigate",Accept:"text/html"};
@@ -50,6 +53,7 @@ const cases=[
  ["trailing-dot sourceforge converts",req("GET",NAV),res(403,CHL,MIT),"https://sourceforge.net./projects/x/",403],
  ["trailing-dot codeberg converts",req("GET",NAV),new Response("Access denied.",{status:403,headers:{"Content-Type":"text/plain"}}),"https://codeberg.org./x",403],
  ["double-dot not registered",req("GET",NAV),res(403,CHL,MIT),"https://sourceforge.net../projects/x/",null],
+ ["proxy params stripped from direct link",req("GET",NAV),res(403,CHL,MIT),"https://sourceforge.net/projects/x/?"+LEAK_Q,403],
 ];
 let pass=0;
 for(const [name,rq,rs,t,exp] of cases){
@@ -57,7 +61,7 @@ for(const [name,rq,rs,t,exp] of cases){
   const got=out?out.status:null;
   let ok=got===exp;
   if(out){const b=await out.text();
-    if(b.includes("__proxy_target__")||b.includes("bpv=")){ok=false;console.log("FAIL leak",name);}
+    if(Object.values(config).some(v=>b.includes(v+"="))||b.includes("leaksecret")){ok=false;console.log("FAIL leak",name);}
     if(!b.includes("Open it directly")){ok=false;console.log("FAIL direct link",name);}
     if(out.headers.get("Cache-Control")!=="private, no-store"){ok=false;console.log("FAIL cache",name);}}
   if(ok)pass++;

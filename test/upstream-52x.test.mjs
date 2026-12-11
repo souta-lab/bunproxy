@@ -1,7 +1,7 @@
 // Upstream 52x -> honest 502 conversion (bpUpstream52xPage, q-0095).
 // Run: node test/upstream-52x.test.mjs
 import { loadWorkerFns } from "./_grab.mjs";
-const { src, bpUpstream52xPage: fn } = loadWorkerFns();
+const { src, bpUpstream52xPage: fn, config } = loadWorkerFns();
 const req=(m,h)=>new Request("https://bunproxy.s0u7a.net/proxy",{method:m,headers:h});
 const res=(s)=>new Response("cf error page",{status:s,headers:{"Content-Type":"text/html"}});
 const NAV={"Sec-Fetch-Dest":"document","Sec-Fetch-Mode":"navigate",Accept:"text/html"};
@@ -28,16 +28,26 @@ for(const [name,rq,rs,exp,ct] of cases){
   if(out){
     if(!(out.headers.get("Content-Type")||"").startsWith(ct)) ok=false;
     const b=await out.text();
-    if(b.includes("__proxy_target__")||b.includes("s_override")) ok=false;
+    if(Object.values(config).some(v=>b.includes(v+"="))||b.includes("s_override")) ok=false;
     if(ct==="text/html" && !b.includes("Open it directly")) ok=false;
     if(name.includes("HEAD") && b!=="") ok=false;
   }
   if(ok)pass++;
   console.log(ok?"PASS":"FAIL",name,"exp",exp,"got",got);
 }
+// Leak probe (q-0101): target carrying every proxy param (names
+// derived from src CONFIG via _grab) must not echo them in the 502.
+{
+  const q=Object.values(config).map((v,k)=>v+"=leaksecret"+k).join("&");
+  const out=fn(req("GET",NAV),res(520),"https://www.bestbuy.com/?"+q);
+  const b=out?await out.text():"";
+  const ok=!!out&&out.status===502&&!Object.values(config).some(v=>b.includes(v+"="))&&!b.includes("leaksecret");
+  console.log(ok?"PASS":"FAIL","proxy params stripped from 502 direct link");
+  if(ok)pass++;
+}
 // await-lint: no unawaited transform return remains
 const unawaited=[...src.matchAll(/return ContentRewriter\.transform/g)].length;
 console.log(unawaited===0?"PASS":"FAIL","unawaited transform returns =",unawaited);
 if(unawaited===0)pass++;
-console.log(pass+"/"+(cases.length+1));
-if(pass!==cases.length+1)process.exit(1);
+console.log(pass+"/"+(cases.length+2));
+if(pass!==cases.length+2)process.exit(1);
