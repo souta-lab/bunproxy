@@ -133,8 +133,8 @@ const NEGATIVE = [
   // DataDome captcha (x-datadome: protected, captcha-delivery body,
   // no cf-mitigated), and the identical refusal holds direct
   // (PC home line + VM: both UAs 403 DataDome). Fresh headless Chrome
-  // is stuck on the captcha direct (2/2) yet reaches the real page
-  // through the proxy (2/2, ~1.62MB DOM), so there is no
+  // is stuck on the captcha direct (3/3) yet reaches the real page
+  // through the proxy (3/3, ~1.62MB DOM), so there is no
   // proxied-only differential and registration was rejected.
   // OTHER raises no NOTICE; a future RAW-* class here still does,
   // which is the re-review trigger.
