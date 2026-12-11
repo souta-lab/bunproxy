@@ -142,17 +142,23 @@ function bpRootReloadTarget(method, url, headers) {
     if (method !== "GET") return "";
     const u = new URL(url);
     if (u.pathname !== "/") return "";
-    if (u.searchParams.get("__proxy_target__") ||
-        u.searchParams.get("targetUrl")) return "";
-    const dest = headers.get("Sec-Fetch-Dest");
+    if (u.searchParams.has("__proxy_target__") ||
+        u.searchParams.has("targetUrl")) return "";
+    // Top-level document navigations only: an iframe embedding "/"
+    // (Dest "iframe", Mode "navigate") or a fetch (Dest "empty")
+    // must never be recovered (pi review q-0107).
+    if (headers.get("Sec-Fetch-Dest") !== "document") return "";
     const mode = headers.get("Sec-Fetch-Mode");
-    if (dest !== "document" && mode !== "navigate") return "";
+    if (mode && mode !== "navigate") return "";
     if (headers.get("Sec-Fetch-Site") !== "same-origin") return "";
     const m = (headers.get("Cookie") || "").match(/(?:^|;\s*)bp_root=([^;]+)/);
     if (!m) return "";
     const origin = new URL(decodeURIComponent(m[1])).origin;
     if (!/^https?:$/.test(new URL(origin).protocol)) return "";
-    return origin + "/" + u.search;
+    const params = new URLSearchParams(u.search);
+    params.delete("bpv");
+    const qs = params.toString();
+    return origin + "/" + (qs ? "?" + qs : "");
   } catch {
     return "";
   }
@@ -502,7 +508,7 @@ function bpRealCookiePairs(cookieHeader, targetUrl) {
         const prev = best.get(orig);
         if (!prev || len > prev.len) best.set(orig, { len, value: decodeURIComponent(value) });
       } catch {}
-    } else if (!/^(bp_page|bp_base|bp_b_[0-9a-f]{8}|bp_p_[0-9a-f]{8}|bp_c_[0-9a-f]{8}([0-9a-f]{8})?_.*)$/.test(name)) {
+    } else if (!/^(bp_page|bp_base|bp_root|bp_b_[0-9a-f]{8}|bp_p_[0-9a-f]{8}|bp_c_[0-9a-f]{8}([0-9a-f]{8})?_.*)$/.test(name)) {
       if (!plain.has(name)) plain.set(name, value);
     }
   }
@@ -2032,7 +2038,7 @@ var CLIENT_SCRIPT = `
             const t = new URL(u);
             if (t.pathname === "/") {
                 document.cookie = "bp_root=" + encodeURIComponent(t.origin) +
-                    "; Path=/; SameSite=Lax";
+                    "; Path=/; SameSite=Lax; Secure";
             } else {
                 document.cookie = "bp_root=; Path=/; Max-Age=0; SameSite=Lax";
             }
@@ -2098,6 +2104,17 @@ var CLIENT_SCRIPT = `
             bpPageCookie();
             return r;
         };
+        // Back/forward does not pass through the hooks above:
+        // resync currentTarget (and the root marker) to the path
+        // the browser actually landed on (pi review q-0107).
+        window.addEventListener("popstate", function() {
+            try {
+                if (!currentTarget) return;
+                const o = new URL(currentTarget).origin;
+                bpSetTarget(o + window.location.pathname + window.location.search);
+                bpPageCookie();
+            } catch(e) {}
+        });
     } catch(e) {}
 
     // --- Hardening & Overrides ---
@@ -3837,7 +3854,7 @@ var index_default = {
     const bpRootTarget = url.pathname === "/" ? bpRootReloadTarget(req.method, req.url, req.headers) : "";
     if (!bpRootTarget && (url.pathname === "/" || /^\/(ja|es|pt|fr|de)\/$/.test(url.pathname))) {
       const res = serveRoot(env, url);
-      if (url.pathname === "/") {
+      if (url.pathname === "/" || /^\/(ja|es|pt|fr|de)\/$/.test(url.pathname)) {
         // The landing page was genuinely served: drop the root
         // marker (and the stale last-page cookie) so a later
         // landing reload is not recovered to the last root site.

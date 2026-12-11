@@ -134,6 +134,9 @@ eq("client gateway mirror present in src",
   eq("external link stays landing", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Sec-Fetch-Site": "cross-site" })), "");
   eq("no marker stays landing", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_page=x" })), "");
   eq("fetch is not a navigation", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors" })), "");
+  eq("iframe embedding never recovers", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Sec-Fetch-Dest": "iframe" })), "");
+  eq("empty target param still blocks", bpRootReloadTarget("GET", "https://bunproxy.example/?__proxy_target__=", H(NAV)), "");
+  eq("bpv param is not forwarded upstream", bpRootReloadTarget("GET", "https://bunproxy.example/?bpv=bp1&lang=en", H(NAV)), "https://www.united.com/?lang=en");
   eq("POST never recovers", bpRootReloadTarget("POST", "https://bunproxy.example/", H(NAV)), "");
   eq("explicit target param wins", bpRootReloadTarget("GET", "https://bunproxy.example/?__proxy_target__=https%3A%2F%2Fx.example%2F", H(NAV)), "");
   eq("non-root path untouched", bpRootReloadTarget("GET", "https://bunproxy.example/en/us", H(NAV)), "");
