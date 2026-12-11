@@ -1089,6 +1089,9 @@ var HeaderManager = class {
       // X-Proxy-Set-Cookie above) must not enter a shared cache.
       cleaned.set("Cache-Control", "private, no-cache, must-revalidate");
     }
+    // Proxied content must never enter a search index under the
+    // mirror host (mirror protocol, docs/MIRROR.md).
+    cleaned.set("X-Robots-Tag", "noindex, nofollow");
     cleaned.set("Access-Control-Allow-Origin", "*");
     cleaned.set("Access-Control-Allow-Credentials", "true");
     return { headers: cleaned, initCookies };
@@ -2572,20 +2575,220 @@ function serveOverride(req) {
   });
 }
 
-function serveRoot() {
+
+// ---- Mirror kit (docs/MIRROR.md) ----
+// Third parties run their own BunProxy mirror on their own domain.
+// SEO equity returns to the official site by construction: every
+// mirror landing page canonicals to the official LP, proxied paths
+// are noindex (prepareResponse), and the footer links back to the
+// official site and s0u7a.net tools. Operator identity comes from
+// env vars so a mirror needs no code change: MIRROR_NAME,
+// MIRROR_OWNER, MIRROR_CONTACT (abuse contact), OFFICIAL_URL.
+const BP_VERSION = "1.0.0";
+const BP_OFFICIAL_DEFAULT = "https://bunproxy.s0u7a.f5.si";
+const BP_MIRRORS = [
+  { host: "bunproxy.s0u7a.f5.si", role: "official", owner: "souta-lab", added: "2026-12-09" },
+  { host: "proxy.s0u7a.f5.si", role: "official-mirror", owner: "souta-lab", added: "2026-12-09" },
+  { host: "go.s0u7a.f5.si", role: "official-mirror", owner: "souta-lab", added: "2026-12-09" },
+  { host: "web.s0u7a.f5.si", role: "official-mirror", owner: "souta-lab", added: "2026-12-09" },
+  { host: "bunproxy.s0u7a.net", role: "reserve", owner: "souta-lab", added: "2026-12-09" }
+];
+function bpOfficial(env) {
+  const v = env && env.OFFICIAL_URL;
+  return (typeof v === "string" && /^https:\/\/[^\s/]+$/.test(v)) ? v : BP_OFFICIAL_DEFAULT;
+}
+function bpMirrorInfo(env, url) {
+  const str = (k) => (env && typeof env[k] === "string" && env[k].trim()) ? env[k].trim().slice(0, 120) : null;
+  return {
+    name: str("MIRROR_NAME"),
+    owner: str("MIRROR_OWNER"),
+    contact: str("MIRROR_CONTACT"),
+    host: url ? url.hostname : null,
+    official: bpOfficial(env)
+  };
+}
+function bpHealth(env, url) {
+  const m = bpMirrorInfo(env, url);
+  return new Response(JSON.stringify({
+    service: "bunproxy", version: BP_VERSION, protocol: 1,
+    host: m.host, name: m.name, owner: m.owner, contact: m.contact,
+    official: m.official, mirrors: m.official + "/mirrors",
+    canonical: m.official + "/", proxyNoindex: true, ok: true
+  }, null, 2), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
+}
+function bpMirrorListItems() {
+  return BP_MIRRORS.map((m) =>
+    `                <li><a href="https://${m.host}/">${m.host}</a>${m.role === "official" ? " (main)" : m.role === "reserve" ? " (reserve)" : ""}</li>`
+  ).join("\n");
+}
+function serveMirrors(env, url) {
+  const m = bpMirrorInfo(env, url);
+  const rows = BP_MIRRORS.map((x) =>
+    `                    <tr><td><a href="https://${x.host}/">${x.host}</a></td><td>${x.role}</td><td>${bpEscapeHtml(x.owner)}</td><td>${x.added}</td><td><a href="https://${x.host}/.well-known/bunproxy.json">health</a></td></tr>`
+  ).join("\n");
+  return new Response(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BunProxy Mirrors — Official Mirror List</title>
+<meta name="description" content="Official list of BunProxy mirrors. If one address is blocked on your network, try another mirror — or run your own BunProxy mirror on your own domain.">
+<link rel="canonical" href="${m.official}/mirrors">
+<meta property="og:title" content="BunProxy Mirrors — Official Mirror List" />
+<meta property="og:url" content="${m.official}/mirrors" />
+<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;line-height:1.6;color:#191b24}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d5d8e1;padding:.45rem .6rem;text-align:left}a{color:#b91c1c}</style>
+</head><body>
+<h1>BunProxy mirrors</h1>
+<p>BunProxy runs at several addresses. If one is blocked on your network, try another — they all open the same service. Community mirrors run by volunteers appear here after registration and a health check.</p>
+<table><thead><tr><th>Address</th><th>Role</th><th>Owner</th><th>Since</th><th>Status</th></tr></thead>
+<tbody>
+${rows}
+</tbody></table>
+<h2>Run your own mirror</h2>
+<p>Anyone can run a BunProxy mirror on their own domain with one Cloudflare Workers deploy. Registered mirrors get listed here and receive traffic when other addresses are blocked. Setup takes a few minutes: see <a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">the mirror guide</a>.</p>
+<p>Languages: ${bpLangLinks(env, "en")}. Community mirrors declare their country and language in the registry, so this list can be filtered by region as it grows.</p>
+<p>Machine-readable list: <a href="/mirrors.json">/mirrors.json</a>. Health endpoint for every mirror: <code>/.well-known/bunproxy.json</code>.</p>
+<footer><p><a href="${m.official}/">BunProxy official</a> — free web proxy by <a href="https://github.com/souta-lab">@souta-lab</a>. More browser tools at <a href="https://s0u7a.net/en/tools">s0u7a.net tools</a>.</p></footer>
+</body></html>`, { headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store" } });
+}
+function serveRobots(env, url) {
+  const m = bpMirrorInfo(env, url);
+  const isOfficial = url.hostname === new URL(m.official).hostname;
+  const body = [
+    "User-agent: *",
+    "Allow: /$",
+    "Allow: /mirrors$",
+    "Disallow: /proxy",
+    "Disallow: /s_override.js",
+    ...(isOfficial ? ["", `Sitemap: ${m.official}/sitemap.xml`] : []),
+    ""
+  ].join("\n");
+  return new Response(body, { headers: { "Content-Type": "text/plain; charset=UTF-8", "Cache-Control": "public, max-age=3600" } });
+}
+function serveSitemap(env, url) {
+  const m = bpMirrorInfo(env, url);
+  if (url.hostname !== new URL(m.official).hostname)
+    return new Response("Sitemap lives on the official host: " + m.official + "/sitemap.xml\n", { status: 404, headers: { "Content-Type": "text/plain" } });
+  const urls = ["/", ...Object.keys(BP_LANGS).filter((l) => l !== "en").map((l) => `/${l}/`), "/mirrors"].map((p) => `  <url><loc>${m.official}${p}</loc></url>`).join("\n");
+  return new Response(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`,
+    { headers: { "Content-Type": "application/xml; charset=UTF-8", "Cache-Control": "public, max-age=3600" } });
+}
+function serveBadge() {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="150" height="20"><rect width="150" height="20" fill="#191b24"/><rect x="62" width="88" height="20" fill="#e0332b"/><text x="31" y="14" fill="#fff" font-family="Verdana,sans-serif" font-size="11" text-anchor="middle">BunProxy</text><text x="106" y="14" fill="#fff" font-family="Verdana,sans-serif" font-size="11" text-anchor="middle">mirror</text></svg>`;
+  return new Response(svg, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
+}
+
+
+// Landing-page languages. Canonical is per-language on the official
+// host; hreflang alternates are reciprocal. Copy is written per
+// language around the local search intent (web proxy / unblocked),
+// not machine-translated filler. Add a language by adding one entry.
+const BP_LANGS = {
+  en: { label: "English", title: "BunProxy — Free Web Proxy | Unblock Any Website",
+    desc: "BunProxy is a free web proxy that unblocks websites blocked at school or work. No sign-up, no install — works on Chromebooks and school PCs. Paste a URL and go.",
+    h1: "Free Web Proxy — Unblock Any Website",
+    tagline: "Blocked at school or work? Paste a URL and open it through BunProxy. It runs on Cloudflare's global edge network, so pages load fast — and there is nothing to install and no account to create.",
+    badges: ["100% Free", "No sign-up", "No install", "For Chromebook & school PCs", "Fast — Cloudflare edge"],
+    button: "Unblock", tip: "Tip: paste the full URL of the site you want to open, including https://",
+    mirrorsH: "Blocked? Try a mirror", faqH: "FAQ" },
+  ja: { label: "日本語", title: "BunProxy — 無料Webプロキシ | ブロックされたサイトを開く",
+    desc: "BunProxyは登録不要・インストール不要の無料Webプロキシです。学校や職場でブロックされたサイトのURLを貼るだけで開けます。Chromebookや学校PCでも使えます。",
+    h1: "無料Webプロキシ — ブロックされたサイトを開く",
+    tagline: "学校や職場で開けないサイトも、URLを貼ればBunProxy経由で開けます。Cloudflareの世界中のエッジで動くので速く、インストールもアカウント作成も不要です。",
+    badges: ["完全無料", "登録不要", "インストール不要", "Chromebook・学校PC対応", "Cloudflareエッジで高速"],
+    button: "開く", tip: "開きたいサイトのURLを https:// から全部貼ってね。",
+    mirrorsH: "ブロックされたらミラーへ", faqH: "よくある質問" },
+  es: { label: "Español", title: "BunProxy — Proxy web gratis | Desbloquea cualquier sitio",
+    desc: "BunProxy es un proxy web gratis para abrir sitios bloqueados en la escuela o el trabajo. Sin registro y sin instalar nada; funciona en Chromebooks y PCs escolares.",
+    h1: "Proxy web gratis — desbloquea cualquier sitio",
+    tagline: "¿Un sitio bloqueado en la escuela o el trabajo? Pega la URL y ábrelo a través de BunProxy. Funciona en la red global de Cloudflare, así que carga rápido, sin instalar nada ni crear una cuenta.",
+    badges: ["100% gratis", "Sin registro", "Sin instalar", "Para Chromebook y PCs escolares", "Rápido — red de Cloudflare"],
+    button: "Desbloquear", tip: "Pega la URL completa del sitio que quieres abrir, con https:// incluido.",
+    mirrorsH: "¿Bloqueado? Prueba un espejo", faqH: "Preguntas frecuentes" },
+  pt: { label: "Português", title: "BunProxy — Proxy web grátis | Desbloqueie qualquer site",
+    desc: "O BunProxy é um proxy web grátis para abrir sites bloqueados na escola ou no trabalho. Sem cadastro e sem instalar nada; funciona em Chromebooks e PCs da escola.",
+    h1: "Proxy web grátis — desbloqueie qualquer site",
+    tagline: "Site bloqueado na escola ou no trabalho? Cole a URL e abra pelo BunProxy. Ele roda na rede global da Cloudflare, então carrega rápido, sem instalar nada e sem criar conta.",
+    badges: ["100% grátis", "Sem cadastro", "Sem instalar", "Para Chromebook e PCs da escola", "Rápido — rede Cloudflare"],
+    button: "Desbloquear", tip: "Cole a URL completa do site que você quer abrir, incluindo https://.",
+    mirrorsH: "Bloqueado? Tente um espelho", faqH: "Perguntas frequentes" },
+  fr: { label: "Français", title: "BunProxy — Proxy web gratuit | Débloquez n'importe quel site",
+    desc: "BunProxy est un proxy web gratuit pour ouvrir les sites bloqués à l'école ou au travail. Sans inscription ni installation ; fonctionne sur Chromebook et PC d'école.",
+    h1: "Proxy web gratuit — débloquez n'importe quel site",
+    tagline: "Un site bloqué à l'école ou au travail ? Collez l'URL et ouvrez-le via BunProxy. Il tourne sur le réseau mondial de Cloudflare, donc il charge vite, sans rien installer ni créer de compte.",
+    badges: ["100 % gratuit", "Sans inscription", "Sans installation", "Chromebook et PC d'école", "Rapide — réseau Cloudflare"],
+    button: "Débloquer", tip: "Collez l'URL complète du site à ouvrir, https:// compris.",
+    mirrorsH: "Bloqué ? Essayez un miroir", faqH: "Questions fréquentes" },
+  de: { label: "Deutsch", title: "BunProxy — Kostenloser Web-Proxy | Jede Website entsperren",
+    desc: "BunProxy ist ein kostenloser Web-Proxy für in Schule oder Arbeit blockierte Websites. Ohne Anmeldung und Installation; läuft auf Chromebooks und Schul-PCs.",
+    h1: "Kostenloser Web-Proxy — jede Website entsperren",
+    tagline: "In der Schule oder bei der Arbeit blockiert? URL einfügen und über BunProxy öffnen. Läuft auf Cloudflares globalem Edge-Netz, also schnell — ohne Installation und ohne Konto.",
+    badges: ["100 % kostenlos", "Ohne Anmeldung", "Ohne Installation", "Für Chromebook & Schul-PCs", "Schnell — Cloudflare-Edge"],
+    button: "Entsperren", tip: "Füge die vollständige URL der Website ein, inklusive https://.",
+    mirrorsH: "Blockiert? Spiegel probieren", faqH: "Häufige Fragen" }
+};
+function bpLang(env, url) {
+  const seg = url ? url.pathname.split("/")[1] : "";
+  if (BP_LANGS[seg]) return seg;
+  const d = env && env.MIRROR_LANG;
+  return BP_LANGS[d] ? d : "en";
+}
+function bpLangPath(lang) { return lang === "en" ? "/" : `/${lang}/`; }
+function bpHreflang(env) {
+  const o = bpOfficial(env);
+  return Object.keys(BP_LANGS).map((l) =>
+    `      <link rel="alternate" hreflang="${l}" href="${o}${bpLangPath(l)}">`).join("\n") +
+    `\n      <link rel="alternate" hreflang="x-default" href="${o}/">`;
+}
+function bpLangLinks(env, current) {
+  return Object.entries(BP_LANGS).map(([l, v]) =>
+    l === current ? `<strong>${v.label}</strong>` : `<a href="${bpLangPath(l)}" hreflang="${l}">${v.label}</a>`).join(" · ");
+}
+// Ads (docs/ADS.md): never injected into proxied pages. Slots live on
+// the landing page and an optional pre-proxy interstitial only.
+// Operator slot = MIRROR_AD_HTML (their revenue, their network rules);
+// official slot = OFFICIAL_AD_HTML (project's, set only on official
+// hosts). Both empty by default: no ads until configured.
+function bpAdSlot(env, key) {
+  const v = env && env[key];
+  if (typeof v !== "string" || !v.trim()) return "";
+  return `<div class="ad-slot" aria-label="Advertisement">${v}</div>`;
+}
+function bpInterstitialSecs(env) {
+  const n = parseInt(env && env.INTERSTITIAL_SECONDS, 10);
+  return Number.isFinite(n) ? Math.min(5, Math.max(0, n)) : 0;
+}
+function serveGo(env, url) {
+  const target = url.searchParams.get("targetUrl") || "";
+  let dest = "/";
+  try { const t = new URL(target); if (t.protocol === "http:" || t.protocol === "https:") dest = "/proxy?targetUrl=" + encodeURIComponent(t.href); } catch {}
+  const secs = bpInterstitialSecs(env);
+  if (!secs || dest === "/") return new Response(null, { status: 302, headers: { Location: dest, "Cache-Control": "no-store" } });
+  return new Response(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Opening via BunProxy…</title><meta name="robots" content="noindex, nofollow">
+<meta http-equiv="refresh" content="${secs};url=${bpEscapeHtml(dest)}">
+<style>body{font-family:system-ui,sans-serif;max-width:640px;margin:3rem auto;padding:0 1rem;text-align:center}</style></head>
+<body><p>Opening your site through BunProxy in <span id="n">${secs}</span>s… <a href="${bpEscapeHtml(dest)}">Continue now</a></p>
+${bpAdSlot(env, "MIRROR_AD_HTML")}${bpAdSlot(env, "OFFICIAL_AD_HTML")}
+<script>let n=${secs};setInterval(()=>{n--;const e=document.getElementById("n");if(e&&n>=0)e.textContent=n;},1000);</script>
+</body></html>`, { headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" } });
+}
+
+function serveRoot(env, url) {
+  const bpM = bpMirrorInfo(env, url);
+  const bpL = bpLang(env, url);
+  const bpT = BP_LANGS[bpL];
   return new Response(`
     <!DOCTYPE html>
-    <html lang="en">
+    <html lang="${bpL}">
     <head>
       <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>BunProxy — Free Web Proxy | Unblock Any Website</title>
-      <meta name="description" content="BunProxy is a free web proxy that unblocks any website. No sign-up, no install — works on Chromebooks and school PCs. Just paste a URL and go.">
-      <link rel="canonical" href="https://bunproxy.s0u7a.f5.si/">
+      <title>${bpT.title}</title>
+      <meta name="description" content="${bpT.desc}">
+      <link rel="canonical" href="${bpM.official}${bpLangPath(bpL)}">
+${bpHreflang(env)}
       <meta property="og:site_name" content="BunProxy" />
       <meta property="og:type" content="website" />
-      <meta property="og:title" content="BunProxy — Free Web Proxy | Unblock Any Website" />
-      <meta property="og:description" content="A free web proxy to unblock any website. No sign-up, no install. For Chromebooks and school PCs." />
-      <meta property="og:url" content="https://bunproxy.s0u7a.f5.si/" />
+      <meta property="og:title" content="${bpT.title}" />
+      <meta property="og:description" content="${bpT.desc}" />
+      <meta property="og:url" content="${bpM.official}${bpLangPath(bpL)}" />
       <meta name="twitter:card" content="summary" />
       <script type="application/ld+json">
         {"@context": "https://schema.org", "@type": "WebSite", "name": "BunProxy", "url": "https://bunproxy.s0u7a.f5.si/", "description": "Free web proxy to unblock any website. No sign-up, no install."}
@@ -2774,26 +2977,17 @@ function serveRoot() {
             <span class="logo" aria-hidden="true">BP</span>
         </div>
         <p class="brand">BunProxy</p>
-        <h1>Free Web Proxy — Unblock Any Website</h1>
-        <p class="tagline">
-           Blocked at school or work? Paste a URL and open it through BunProxy.
-           It runs on Cloudflare's global edge network, so pages load fast —
-           and there is nothing to install and no account to create.
-        </p>
-        <ul class="badges">
-            <li>100% Free</li>
-            <li>No sign-up</li>
-            <li>No install</li>
-            <li>For Chromebook &amp; school PCs</li>
-            <li>Fast — Cloudflare edge</li>
-        </ul>
+        <h1>${bpT.h1}</h1>
+        <p class="tagline">${bpT.tagline}</p>
+        <ul class="badges">${bpT.badges.map((b) => `<li>${bpEscapeHtml(b)}</li>`).join("")}</ul>
 
         <div class="search-box">
-            <form action="/proxy" method="GET">
+            <form action="${bpInterstitialSecs(env) ? "/go" : "/proxy"}" method="GET">
                 <input type="url" name="targetUrl" placeholder="https://example.com" required autofocus>
-                <button type="submit">Unblock</button>
+                <button type="submit">${bpT.button}</button>
             </form>
-            <p>Tip: paste the full URL of the site you want to open, including https://</p>
+            <p>${bpT.tip}</p>
+            ${bpAdSlot(env, "MIRROR_AD_HTML")}${bpAdSlot(env, "OFFICIAL_AD_HTML")}
         </div>
 
         <section>
@@ -2848,7 +3042,7 @@ function serveRoot() {
         </section>
 
         <section>
-            <h2>FAQ</h2>
+            <h2>${bpT.faqH}</h2>
             <div class="faq">
                 <details>
                     <summary>Is BunProxy really free?</summary>
@@ -2874,15 +3068,12 @@ function serveRoot() {
         </section>
 
         <div class="mirrors">
-            <h2>Blocked? Try a mirror</h2>
+            <h2>${bpT.mirrorsH}</h2>
             <p>BunProxy runs at several addresses. If one is blocked on your network, try another — they all open the same service.</p>
             <ul>
-                <li><a href="https://bunproxy.s0u7a.f5.si/">bunproxy.s0u7a.f5.si</a> (main)</li>
-                <li><a href="https://proxy.s0u7a.f5.si/">proxy.s0u7a.f5.si</a></li>
-                <li><a href="https://go.s0u7a.f5.si/">go.s0u7a.f5.si</a></li>
-                <li><a href="https://web.s0u7a.f5.si/">web.s0u7a.f5.si</a></li>
-                <li><a href="https://bunproxy.s0u7a.net/">bunproxy.s0u7a.net</a></li>
+${bpMirrorListItems()}
             </ul>
+            <p>Full list with status: <a href="${bpM.official}/mirrors">BunProxy mirrors</a>. Want to help? <a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">Run your own mirror</a> on your domain — it takes one deploy.</p>
         </div>
 
         <div class="limitations">
@@ -2891,7 +3082,10 @@ function serveRoot() {
         </div>
 
         <footer>
-            Developed by <a href="https://github.com/souta-lab" target="_blank">@souta-lab</a> — <a href="https://github.com/souta-lab/bunproxy">BunProxy on GitHub</a>
+            <p><a href="${bpM.official}/">BunProxy official</a> — developed by <a href="https://github.com/souta-lab" target="_blank">@souta-lab</a> · <a href="https://github.com/souta-lab/bunproxy">BunProxy on GitHub</a> · <a href="${bpM.official}/mirrors">Mirrors</a></p>
+            <p>${bpLangLinks(env, bpL)}</p>
+            <p>More free browser tools: <a href="https://s0u7a.net/en/tools/url-parser">URL parser</a> · <a href="https://s0u7a.net/en/tools/http-status">HTTP status codes</a> · <a href="https://s0u7a.net/en/tools">all tools at s0u7a.net</a></p>
+            ${bpM.name || bpM.owner ? `<p>This mirror${bpM.name ? ` (${bpEscapeHtml(bpM.name)})` : ""} is operated by ${bpEscapeHtml(bpM.owner || "a community volunteer")}${bpM.contact ? ` — abuse contact: ${bpEscapeHtml(bpM.contact)}` : ""}.</p>` : ""}
         </footer>
       </div>
     </body>
@@ -2904,7 +3098,14 @@ __name(serveRoot, "serveRoot");
 var index_default = {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
-    if (url.pathname === "/") return serveRoot();
+    if (url.pathname === "/" || /^\/(ja|es|pt|fr|de)\/$/.test(url.pathname)) return serveRoot(env, url);
+    if (url.pathname === "/go") return serveGo(env, url);
+    if (url.pathname === "/mirrors") return serveMirrors(env, url);
+    if (url.pathname === "/mirrors.json") return new Response(JSON.stringify({ official: bpOfficial(env), mirrors: BP_MIRRORS }, null, 2), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600", "Access-Control-Allow-Origin": "*" } });
+    if (url.pathname === "/.well-known/bunproxy.json" || url.pathname === "/api/health") return bpHealth(env, url);
+    if (url.pathname === "/robots.txt") return serveRobots(env, url);
+    if (url.pathname === "/sitemap.xml") return serveSitemap(env, url);
+    if (url.pathname === "/badge.svg") return serveBadge();
     // Browsers request /favicon.ico on the proxy origin for proxied pages
     // whose icon links were dropped/rewritten; answer 204 instead of a
     // proxy-target 400 (measured 2026-12-10 q-bunproxy-promo-0029).
@@ -2931,7 +3132,7 @@ var index_default = {
       try { tu = new URL(targetUrl); } catch { break; }
       if (!SELF_HOSTS.has(tu.hostname)) break;
       if (tu.pathname === CONFIG.PATH_SCRIPT) return serveOverride(req);
-      if (tu.pathname === "/") return serveRoot();
+      if (tu.pathname === "/") return serveRoot(env, url);
       if (tu.pathname === "/favicon.ico" || tu.pathname.startsWith("/cdn-cgi/"))
         return new Response(null, { status: 204 });
       const inner = tu.searchParams.get(CONFIG.PARAM_TARGET) || tu.searchParams.get(CONFIG.PARAM_FALLBACK);

@@ -1,0 +1,56 @@
+{
+  "mirrors": [
+    {
+      "added": "2026-12-09",
+      "category": "unknown",
+      "contact": "https://github.com/souta-lab/bunproxy/issues",
+      "host": "bunproxy.s0u7a.f5.si",
+      "owner": "souta-lab",
+      "role": "official",
+      "lang": "en",
+      "country": "global"
+    },
+    {
+      "added": "2026-12-09",
+      "category": "unknown",
+      "contact": "https://github.com/souta-lab/bunproxy/issues",
+      "host": "proxy.s0u7a.f5.si",
+      "owner": "souta-lab",
+      "role": "official-mirror",
+      "lang": "en",
+      "country": "global"
+    },
+    {
+      "added": "2026-12-09",
+      "category": "unknown",
+      "contact": "https://github.com/souta-lab/bunproxy/issues",
+      "host": "go.s0u7a.f5.si",
+      "owner": "souta-lab",
+      "role": "official-mirror",
+      "lang": "en",
+      "country": "global"
+    },
+    {
+      "added": "2026-12-09",
+      "category": "unknown",
+      "contact": "https://github.com/souta-lab/bunproxy/issues",
+      "host": "web.s0u7a.f5.si",
+      "owner": "souta-lab",
+      "role": "official-mirror",
+      "lang": "en",
+      "country": "global"
+    },
+    {
+      "added": "2026-12-09",
+      "category": "unknown",
+      "contact": "https://github.com/souta-lab/bunproxy/issues",
+      "host": "bunproxy.s0u7a.net",
+      "owner": "souta-lab",
+      "role": "reserve",
+      "lang": "en",
+      "country": "global"
+    }
+  ],
+  "note": "Mirror registry. Add community mirrors by PR after the health check passes (docs/MIRROR.md). Keep BP_MIRRORS in src/index.js in sync; scripts/check-mirrors.mjs verifies both.",
+  "official": "https://bunproxy.s0u7a.f5.si"
+}

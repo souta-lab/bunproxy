@@ -1,3 +1,20 @@
+# 🌐 BunProxy — Free Web Proxy
+
+**BunProxy is a free web proxy that unblocks websites blocked at school or
+work — no sign-up, no install, works on Chromebooks and school PCs.**
+It runs entirely on Cloudflare Workers at the edge, in a single file.
+
+- 🚀 **Use it now:** https://bunproxy.s0u7a.f5.si/ (mirrors: https://bunproxy.s0u7a.f5.si/mirrors)
+- 🪞 **Run your own mirror** on your domain in one deploy — [docs/MIRROR.md](docs/MIRROR.md)
+- 🌍 Landing page in English, 日本語, Español, Português, Français, Deutsch
+- 📣 Advertising design (never inside proxied pages): [docs/ADS.md](docs/ADS.md)
+
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/souta-lab/bunproxy)
+
+More free browser tools by the same author: https://s0u7a.net/en/tools
+
+---
+
 # 🌐 BunProxy
 
 Cloudflare Workers 上で動く Web プロキシ。本命は `bunproxy.s0u7a.f5.si`、ミラーは proxy / go / web.s0u7a.f5.si と bunproxy.s0u7a.net。
@@ -22,3 +39,12 @@ bunx wrangler deploy --config wrangler.jsonc
 | エントリ | `src/index.js`（ビルド済みバンドル） |
 
 > ℹ️ アーカイブ済み Cloudflare Worker の renamed deployment です。オリジナルの Worker 版はローカルにバックアップがあります。
+
+## 🪞 ミラーを立てる / Run a mirror
+
+誰でも自分のドメインで BunProxy ミラーを立てられます。公式ミラー一覧
+（https://bunproxy.s0u7a.f5.si/mirrors）に掲載され、ブロック時に流入が
+来ます。手順は [docs/MIRROR.md](docs/MIRROR.md)、台帳は `mirrors.json`、
+疎通確認は `node scripts/check-mirrors.mjs` です。
+
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/souta-lab/bunproxy)
