@@ -74,7 +74,14 @@ function bpRetryTypeOk(ext, status, ctRaw) {
   switch (ext) {
     case "js":
     case "mjs":
-      return /(?:java|ecma)script$/.test(ct);
+      // text/plain passes typeOk only so the strong body sniff in
+      // bpRetryBodyOk can judge it (q-bunproxy-promo-0070 census:
+      // raw-host class -- raw.githubusercontent.com, codeberg/gitea
+      // raw -- serves real JS as text/plain; every real CDN measured
+      // serves a script CT, and no octet-stream JS was observed in
+      // 53 URLs, so octet-stream stays rejected: it is the generic
+      // unknown-type bucket where catch-alls hide arbitrary files).
+      return /(?:java|ecma)script$/.test(ct) || ct === "text/plain";
     case "css":
       return ct === "text/css";
     case "json":
@@ -124,8 +131,36 @@ function bpRetryTypeOk(ext, status, ctRaw) {
 // bytes and remains adopted; that cost is a wrong image, not a broken
 // script. Reads at most 512 bytes off a clone; the original stream
 // stays untouched for transform.
-async function bpRetryBodyOk(ext, res, method) {
-  if (method === "HEAD") return res.headers.get("Content-Length") !== "0";
+// Strong JS head check for the text/plain exception (q-0070). The
+// whitelist is deliberately narrow and case-sensitive: a false reject
+// only returns to the pre-exception strict behaviour, while a false
+// accept would resurrect the catch-all mis-adoption q-0068 removed.
+// Comments/directives must be followed by real code within the head
+// (a lone /* placeholder */ or "use strict"; stub is rejected), and
+// return/yield/throw starts are excluded (invalid at top level, and
+// they are the shape of JS-flavoured error snippets).
+function bpJsHeadOk(text) {
+  let t = text.replace(/^\uFEFF/, "").replace(/^\s+/, "");
+  for (;;) {
+    const m = t.match(/^\/\*[\s\S]*?\*\//) || t.match(/^\/\/[^\n]*\n/) ||
+      t.match(/^(['"])use [a-z ]+\1;?/) || t.match(/^;/);
+    if (!m) break;
+    t = t.slice(m[0].length).replace(/^\s+/, "");
+  }
+  if (!t) return false;
+  return /^#!/.test(t) ||
+    /^(?:import|export|function|var|let|const|class|async|await|new|typeof|void|delete)(?![\w$])/.test(t) ||
+    /^[(!~+-]\s*(?:function|async|\(|\{|self\.|window\.|globalThis\.)/.test(t) ||
+    /^(?:self|window|globalThis|this)\./.test(t) ||
+    /^(?:Object\.defineProperty|System\.register|define\s*\()/.test(t) ||
+    /^[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*=[^=]/.test(t);
+}
+async function bpRetryBodyOk(ext, res, method, ctRaw) {
+  const ct = (ctRaw || "").toLowerCase().split(";")[0].trim();
+  const plainJs = (ext === "js" || ext === "mjs") && ct === "text/plain";
+  // HEAD carries no body to sniff, so the text/plain exception cannot
+  // apply; script-CT candidates keep the existing length check.
+  if (method === "HEAD") return !plainJs && res.headers.get("Content-Length") !== "0";
   if (!res.body) return false;
   let head;
   try {
@@ -156,8 +191,11 @@ async function bpRetryBodyOk(ext, res, method) {
   while (i < head.length && (head[i] === 0x20 || head[i] === 0x09 || head[i] === 0x0a || head[i] === 0x0d)) i++;
   const first = head[i];
   switch (ext) {
-    case "js": case "mjs": case "css":
-      return first !== 0x3c; // "<": HTML/XML error wearing a script/style CT
+    case "js": case "mjs":
+      if (plainJs) return bpJsHeadOk(new TextDecoder().decode(head));
+      return first !== 0x3c; // "<": HTML/XML error wearing a script CT
+    case "css":
+      return first !== 0x3c;
     case "json": case "map": {
       if (!"{[\"0123456789tfn-".includes(String.fromCharCode(first))) return false;
       const text = new TextDecoder().decode(head.subarray(i));
@@ -193,6 +231,17 @@ async function bpRetryBodyOk(ext, res, method) {
     default:
       return first !== 0x3c;
   }
+}
+// An adopted text/plain JS candidate must be re-typed before
+// transform: left as text/plain it would skip rewriteJs entirely and
+// module/worker loads (and nosniff classic scripts) would refuse it,
+// making the rescue meaningless (q-0070).
+function bpAdoptRes(ext, res, ctRaw) {
+  const ct = (ctRaw || "").toLowerCase().split(";")[0].trim();
+  if ((ext !== "js" && ext !== "mjs") || ct !== "text/plain") return res;
+  const headers = new Headers(res.headers);
+  headers.set("Content-Type", "text/javascript; charset=utf-8");
+  return new Response(res.body, { status: res.status, headers });
 }
 var UrlManager = class {
   static {
@@ -2583,9 +2632,9 @@ var index_default = {
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
               const spaExt = (tu.pathname.match(/\.(css|js|mjs)$/i) || [])[1].toLowerCase();
-              if (bpRetryTypeOk(spaExt, retryRes.status, ct) && await bpRetryBodyOk(spaExt, retryRes, req.method)) {
+              if (bpRetryTypeOk(spaExt, retryRes.status, ct) && await bpRetryBodyOk(spaExt, retryRes, req.method, ct)) {
                 try { if (res.body) await res.body.cancel(); } catch {}
-                return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+                return ContentRewriter.transform(bpAdoptRes(spaExt, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               }
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
@@ -2645,8 +2694,8 @@ var index_default = {
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
               const ext = rootAsset[2].toLowerCase();
-              const typeOk = bpRetryTypeOk(ext, retryRes.status, ct) && await bpRetryBodyOk(ext, retryRes, req.method);
-              if (typeOk) return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+              const typeOk = bpRetryTypeOk(ext, retryRes.status, ct) && await bpRetryBodyOk(ext, retryRes, req.method, ct);
+              if (typeOk) return ContentRewriter.transform(bpAdoptRes(ext, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
           }
