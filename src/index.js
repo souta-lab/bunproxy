@@ -77,6 +77,93 @@ function bpIsChallengePath(pathname) {
     pathname.startsWith("/.internal/") ||
     pathname.startsWith("/cdn-cgi/challenge-platform/");
 }
+// Codeberg upstream refusal explanation (q-bunproxy-promo-0077):
+// measured 2026-12-11 (census74): codeberg.org answers every Worker-
+// egress request 403 text/plain "Access denied." (all paths, all
+// UA/Accept/Referer variants) while direct requests answer 200.
+// Header changes cannot fix it and the refusal cause (egress
+// IP/ASN vs TLS fingerprint vs front WAF) is unseparated, so the
+// page states only the observation, never a cause. For HTML
+// navigations only, replace that exact refusal with an explanation
+// + direct link, keeping 403 so nothing mistakes it for the real
+// page. Subresources, non-GET, other hosts/ports and any other
+// 403 body pass through untouched. Fresh headers only: upstream
+// Set-Cookie/ETag/Location must not ride onto the synthetic page,
+// and no-store+Vary keeps it from alternating with the raw 403
+// under one proxy URL in any cache. (pi critique adopted.)
+function bpEscapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function bpIsHtmlNavigation(req) {
+  const dest = req.headers.get("Sec-Fetch-Dest");
+  const mode = req.headers.get("Sec-Fetch-Mode");
+  if (dest) {
+    if (dest === "document") return !mode || mode === "navigate";
+    return dest === "iframe";
+  }
+  if (mode) return mode === "navigate";
+  // No Sec-Fetch at all (curl, older clients): explicit text/html
+  // with q>0 is the navigation signal. */*, xhtml-only and
+  // text/html;q=0 (explicit refusal) stay out.
+  for (const part of (req.headers.get("Accept") || "").split(",")) {
+    const [type, ...params] = part.split(";").map((x) => x.trim().toLowerCase());
+    if (type !== "text/html") continue;
+    const q = params.find((x) => x.startsWith("q="));
+    if (!q || Number(q.slice(2)) > 0) return true;
+  }
+  return false;
+}
+async function bpCodebergDeniedPage(req, res, targetUrl) {
+  if (req.method !== "GET" || res.status !== 403) return null;
+  let tu;
+  try { tu = new URL(targetUrl); } catch { return null; }
+  if (tu.hostname !== "codeberg.org" || tu.port) return null;
+  if (tu.protocol !== "https:" && tu.protocol !== "http:") return null;
+  if (!bpIsHtmlNavigation(req)) return null;
+  if (!(res.headers.get("Content-Type") || "").toLowerCase().startsWith("text/plain")) return null;
+  const cl = Number(res.headers.get("Content-Length"));
+  if (Number.isFinite(cl) && cl > 14) return null;
+  // Bounded clone read: exact 14-byte body or pass through, and a
+  // failed read must never break the original response.
+  let body = "";
+  try {
+    const reader = res.clone().body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      body += new TextDecoder().decode(value);
+      if (body.length > 14) { reader.cancel().catch(() => {}); return null; }
+    }
+  } catch { return null; }
+  if (body !== "Access denied.") return null;
+  tu.searchParams.delete(CONFIG.PARAM_BPV);
+  tu.searchParams.delete(CONFIG.PARAM_TARGET);
+  tu.searchParams.delete(CONFIG.PARAM_FALLBACK);
+  const direct = bpEscapeHtml(tu.href);
+  // Display origin+path only: query/fragment may carry tokens.
+  const shown = bpEscapeHtml(tu.origin + tu.pathname);
+  const html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+    "<title>Codeberg refused this proxied request</title>" +
+    "<style>body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:38rem;padding:0 1rem;line-height:1.6}" +
+    "code{word-break:break-all}</style></head><body>" +
+    "<h1>Codeberg refused this proxied request</h1>" +
+    "<p>Through BunProxy, codeberg.org returned <strong>403 Access denied.</strong> " +
+    "BunProxy cannot fetch this page for you; opening it directly may work:</p>" +
+    "<p><a href=\"" + direct + "\" target=\"_top\" rel=\"noopener noreferrer\">Open it directly on Codeberg</a></p>" +
+    "<p><code>" + shown + "</code></p>" +
+    "</body></html>";
+  return new Response(html, { status: 403, headers: {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "private, no-store",
+    "CDN-Cache-Control": "no-store",
+    "Vary": "Sec-Fetch-Dest, Sec-Fetch-Mode, Accept",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+  }});
+}
 function bpB64UrlEncode(str) {
   const bytes = new TextEncoder().encode(str);
   let bin = "";
@@ -3166,6 +3253,8 @@ var index_default = {
           }
         } catch {}
       }
+      const deniedPage = await bpCodebergDeniedPage(req, res, targetUrl);
+      if (deniedPage) return deniedPage;
       return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
     } catch (e) {
       return new Response(`Proxy Error: ${String(e)}`, { status: 502 });
