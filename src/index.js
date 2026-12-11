@@ -216,11 +216,12 @@ function bpBridgeSetCookies(rawCookies, targetUrl) {
     if (!name) continue;
     const attrs = semi >= 0 ? raw.slice(semi + 1) : "";
     const encoded = encodeURIComponent(value);
-    if (encoded.length > 3800) continue;
-    const pm = attrs.match(/(?:^|;)\s*path\s*=\s*([^;]*)/i);
-    let cpath = pm ? pm[1].trim().replace(/^"(.*)"$/, "$1") : "";
+    // Duplicate Path attributes: last wins, as in the browser model.
+    const pms = [...attrs.matchAll(/(?:^|;)\s*path\s*=\s*([^;]*)/gi)];
+    let cpath = pms.length ? pms[pms.length - 1][1].trim().replace(/^"(.*)"$/, "$1") : "";
     if (!cpath.startsWith("/")) cpath = bpDefaultCookiePath(tu.pathname);
     const suffix = cpath === "/" ? "" : "~" + bpCookiePathHash(cpath);
+    if (encoded.length + prefix.length + bpB64UrlEncode(name).length + suffix.length > 3800) continue;
     const ss = attrs.match(/(?:^|;)\s*samesite\s*=\s*(lax|strict|none)/i);
     let cookie = prefix + bpB64UrlEncode(name) + suffix + "=" + encoded +
       "; Path=/; SameSite=" + (ss ? ss[1][0].toUpperCase() + ss[1].slice(1).toLowerCase() : "Lax") + "; Secure";
