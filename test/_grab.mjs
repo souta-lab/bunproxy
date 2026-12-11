@@ -1,8 +1,10 @@
 // Shared string-grab harness for worker-internal functions.
 // src/index.js is a built bundle with no importable internals, so
-// tests slice the bpEscapeHtml..bpB64UrlEncode chunk and eval it
-// with a CONFIG stub. Every assumption of that slice is asserted
-// loudly here (q-bunproxy-promo-0099, pi audit q-0097; q-0101):
+// tests slice the bpPathHash..bpB64UrlEncode chunk (the pure
+// helpers before bpEscapeHtml joined in q-bunproxy-promo-0103)
+// and eval it with a CONFIG stub. Every assumption of that slice
+// is asserted loudly here (q-bunproxy-promo-0099, pi audit
+// q-0097; q-0101):
 // line-start anchors occurring exactly once in the whole src (a
 // later same-name redefinition would win in production via
 // hoisting), each required function defined exactly once inside
@@ -19,6 +21,10 @@
 import fs from "node:fs";
 
 const REQUIRED = [
+  "bpPathHash",
+  "bpDirFromBValue",
+  "bpAllBaseDirs",
+  "bpIsChallengePath",
   "bpEscapeHtml",
   "bpIsHtmlNavigation",
   "bpReadBodyUpTo",
@@ -67,14 +73,18 @@ function extractConfig(src) {
 export function loadWorkerFns() {
   const src = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   const config = extractConfig(src);
-  const startRe = /^function bpEscapeHtml\(/gm;
+  // bpPathHash also exists indented inside the CLIENT_SCRIPT
+  // template literal (client copy, output-equivalence tested in
+  // pure-helpers.test.mjs); line-start uniqueness is what counts
+  // here, and dedenting that copy would fail loudly, by design.
+  const startRe = /^function bpPathHash\(/gm;
   const endRe = /^function bpB64UrlEncode\(/gm;
   const starts = [...src.matchAll(startRe)];
   const ends = [...src.matchAll(endRe)];
-  if (starts.length !== 1) fail(`anchor bpEscapeHtml: ${starts.length} line-start definitions in src, want 1`);
+  if (starts.length !== 1) fail(`anchor bpPathHash: ${starts.length} line-start definitions in src, want 1`);
   if (ends.length !== 1) fail(`anchor bpB64UrlEncode: ${ends.length} line-start definitions in src, want 1`);
   const i = starts[0].index, j = ends[0].index;
-  if (!(j > i)) fail(`anchor order reversed: bpEscapeHtml@${i} bpB64UrlEncode@${j}`);
+  if (!(j > i)) fail(`anchor order reversed: bpPathHash@${i} bpB64UrlEncode@${j}`);
   const chunk = src.slice(i, j);
   for (const name of REQUIRED) {
     const n = count(new RegExp(`^(?:async )?function ${name}\\(`, "gm"), chunk);
