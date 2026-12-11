@@ -7,7 +7,7 @@
 // Run: node test/pure-helpers.test.mjs
 import { loadWorkerFns } from "./_grab.mjs";
 const { src, bpPathHash, bpDirFromBValue, bpAllBaseDirs, bpIsChallengePath,
-  bpIsTagHost, bpIsGatewayPath, bpAssetRootDirs,
+  bpIsTagHost, bpIsGatewayPath, bpRootReloadTarget, bpAssetRootDirs,
   bpB64UrlEncode, bpB64UrlDecode, bpOriginHash, bpCookiePathHash,
   bpDefaultCookiePath } = loadWorkerFns();
 
@@ -120,6 +120,31 @@ for (const p of ["/ga/g/c", "/k7x2/ga/g/c/extra", "/foo/bar/ga/g/c",
   eq(`not gateway ${p}`, bpIsGatewayPath(p), false);
 eq("client gateway mirror present in src",
   src.includes("ga\\\\/g\\\\/c|gtag\\\\/js"), true);
+
+// --- bpRootReloadTarget: root reload recovery (q-0107) ---
+// Only a same-origin navigation carrying the bp_root marker may
+// recover; typed ("none") / external ("cross-site") arrivals and
+// non-navigations must fall through to the landing page.
+{
+  const H = (o) => ({ get: (k) => (k in o ? o[k] : null) });
+  const NAV = { "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin", "Cookie": "bp_root=https%3A%2F%2Fwww.united.com" };
+  eq("root reload recovered", bpRootReloadTarget("GET", "https://bunproxy.example/", H(NAV)), "https://www.united.com/");
+  eq("root reload keeps upstream search", bpRootReloadTarget("GET", "https://bunproxy.example/?lang=en", H(NAV)), "https://www.united.com/?lang=en");
+  eq("typed nav stays landing", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Sec-Fetch-Site": "none" })), "");
+  eq("external link stays landing", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Sec-Fetch-Site": "cross-site" })), "");
+  eq("no marker stays landing", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_page=x" })), "");
+  eq("fetch is not a navigation", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors" })), "");
+  eq("POST never recovers", bpRootReloadTarget("POST", "https://bunproxy.example/", H(NAV)), "");
+  eq("explicit target param wins", bpRootReloadTarget("GET", "https://bunproxy.example/?__proxy_target__=https%3A%2F%2Fx.example%2F", H(NAV)), "");
+  eq("non-root path untouched", bpRootReloadTarget("GET", "https://bunproxy.example/en/us", H(NAV)), "");
+  eq("garbage marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=:::" })), "");
+  eq("marker among other cookies", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "a=1; bp_root=https%3A%2F%2Fexample.com; b=2" })), "https://example.com/");
+  // Client-side mirrors: virtual URL for a root target and the
+  // marker writer must both be present in the client script.
+  eq("client bpVirtualUrl has no root exclusion",
+    src.includes('if (t.pathname === "/") return "";'), false);
+  eq("client bp_root marker present in src", src.includes('"bp_root=" + encodeURIComponent(t.origin)'), true);
+}
 
 // --- bpAssetRootDirs: 404 retry origin roots (q-0105) ---
 eq("referer page root first, then target root",

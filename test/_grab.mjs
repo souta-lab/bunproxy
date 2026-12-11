@@ -30,6 +30,7 @@ const REQUIRED = [
   "bpIsChallengePath",
   "bpIsTagHost",
   "bpIsGatewayPath",
+  "bpRootReloadTarget",
   "bpAssetRootDirs",
   "bpEscapeHtml",
   "bpIsHtmlNavigation",

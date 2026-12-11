@@ -125,6 +125,38 @@ function bpIsTagHost(hostname) {
 function bpIsGatewayPath(pathname) {
   return /^\/[^/]+\/(ga\/g\/c|gtag\/js)$/.test(pathname || "");
 }
+// Root-target reload recovery (q-bunproxy-promo-0107): a proxied
+// root target (upstream pathname "/") is virtualized to "/" by the
+// client guard, which also plants a bp_root=<origin> cookie while
+// the current target is a root. A reload of that page arrives as a
+// bare GET "/" -- the landing page's own path. Recover the root
+// target only for a same-origin navigation (reload / in-app nav:
+// Sec-Fetch-Site "same-origin"; a typed URL sends "none" and an
+// external link "cross-site", so both keep landing on the landing
+// page), with no explicit target params. The landing response
+// clears bp_root (and bp_page), so once it itself has been served,
+// a landing reload stays on the landing page. headers is a
+// Headers-like with .get(); url is the request URL string.
+function bpRootReloadTarget(method, url, headers) {
+  try {
+    if (method !== "GET") return "";
+    const u = new URL(url);
+    if (u.pathname !== "/") return "";
+    if (u.searchParams.get("__proxy_target__") ||
+        u.searchParams.get("targetUrl")) return "";
+    const dest = headers.get("Sec-Fetch-Dest");
+    const mode = headers.get("Sec-Fetch-Mode");
+    if (dest !== "document" && mode !== "navigate") return "";
+    if (headers.get("Sec-Fetch-Site") !== "same-origin") return "";
+    const m = (headers.get("Cookie") || "").match(/(?:^|;\s*)bp_root=([^;]+)/);
+    if (!m) return "";
+    const origin = new URL(decodeURIComponent(m[1])).origin;
+    if (!/^https?:$/.test(new URL(origin).protocol)) return "";
+    return origin + "/" + u.search;
+  } catch {
+    return "";
+  }
+}
 // Origin-root candidates for the asset 404 retry
 // (q-bunproxy-promo-0105): a chunk client-proxify already
 // re-rooted under a poisoned assetDir arrives with a wrong target
@@ -1953,11 +1985,18 @@ var CLIENT_SCRIPT = `
     // replaceState before site scripts run: pathname/search/hash and
     // relative resolution become the site's own, while every hooked
     // fetch/XHR/element URL still proxifies against currentTarget.
-    // Root targets (pathname "/") are excluded: "/" is the BunProxy
-    // landing page, so a reload there must not land on the last site;
-    // root SPAs (Squoosh) already route from /proxy. Reload of a
-    // virtual path is recovered server-side via the bp_page cookie
-    // (see resolveTarget). location.origin/host stay the proxy's --
+    // Root targets (pathname "/") ARE virtualized since
+    // q-bunproxy-promo-0107: without it, root SPAs (united.com)
+    // routed on location.pathname "/proxy" and rendered their 404
+    // page. "/" is also the BunProxy landing page, so the guard
+    // plants a bp_root=<origin> cookie while the current target is
+    // a root (bpRootMark, synced from the history hooks), and the
+    // server recovers a root reload only for a same-origin
+    // navigation carrying that marker (bpRootReloadTarget);
+    // typed/external arrivals and the landing page itself (whose
+    // response clears the marker) keep landing on the landing page.
+    // Reload of a non-root virtual path is recovered server-side
+    // via the bp_page cookie (see resolveTarget). location.origin/host stay the proxy's --
     // that part cannot be virtualized without breaking same-origin
     // resource loading, and origin-built API URLs are already remapped
     // by proxify.
@@ -1980,16 +2019,31 @@ var CLIENT_SCRIPT = `
     function bpVirtualUrl(u) {
         try {
             const t = new URL(u);
-            if (t.pathname === "/") return "";
             return t.pathname + t.search + t.hash;
         } catch(e) { return ""; }
+    }
+    // Root marker (q-bunproxy-promo-0107): while the current target
+    // is a root, bp_root names its origin so the server can tell a
+    // reload of the virtualized "/" from a landing-page visit
+    // (bpRootReloadTarget). Synced on every target change; cleared
+    // as soon as the target leaves the root, and by serveRoot.
+    function bpRootMark(u) {
+        try {
+            const t = new URL(u);
+            if (t.pathname === "/") {
+                document.cookie = "bp_root=" + encodeURIComponent(t.origin) +
+                    "; Path=/; SameSite=Lax";
+            } else {
+                document.cookie = "bp_root=; Path=/; Max-Age=0; SameSite=Lax";
+            }
+        } catch(e) {}
     }
     try {
         if (currentTarget &&
             (window.location.pathname === CFG.PROXY_PATH ||
              window.location.pathname.startsWith(CFG.PROXY_PATH + "/"))) {
             const v = bpVirtualUrl(currentTarget);
-            if (v) { history.replaceState(history.state, "", v); bpPageCookie(); }
+            if (v) { history.replaceState(history.state, "", v); bpPageCookie(); bpRootMark(currentTarget); }
         }
     } catch(e) {}
     // History hooks: an SPA router pushing its own absolute upstream
@@ -2005,6 +2059,7 @@ var CLIENT_SCRIPT = `
         const origReplaceState = history.replaceState.bind(history);
         const bpSetTarget = function(u) {
             currentTarget = u;
+            bpRootMark(u);
             try { sessionStorage.setItem("p_target", u); } catch(e) {}
         };
         const bpHistUrl = function(url) {
@@ -3775,7 +3830,22 @@ var index_default = {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (/^\/(ja|es|pt|fr|de)$/.test(url.pathname)) return Response.redirect(url.origin + url.pathname + "/" + url.search, 301);
-    if (url.pathname === "/" || /^\/(ja|es|pt|fr|de)\/$/.test(url.pathname)) return serveRoot(env, url);
+    // Root-target reload recovery (q-bunproxy-promo-0107): a
+    // virtualized root page reloads as a bare GET "/"; recover it
+    // only under bpRootReloadTarget's same-origin + bp_root marker
+    // conditions, everything else gets the landing page.
+    const bpRootTarget = url.pathname === "/" ? bpRootReloadTarget(req.method, req.url, req.headers) : "";
+    if (!bpRootTarget && (url.pathname === "/" || /^\/(ja|es|pt|fr|de)\/$/.test(url.pathname))) {
+      const res = serveRoot(env, url);
+      if (url.pathname === "/") {
+        // The landing page was genuinely served: drop the root
+        // marker (and the stale last-page cookie) so a later
+        // landing reload is not recovered to the last root site.
+        res.headers.append("Set-Cookie", "bp_root=; Path=/; Max-Age=0; SameSite=Lax");
+        res.headers.append("Set-Cookie", "bp_page=; Path=/; Max-Age=0; SameSite=Lax");
+      }
+      return res;
+    }
     if (url.pathname === "/go") return serveGo(env, url);
     if (url.pathname === "/mirrors") return serveMirrors(env, url);
     if (url.pathname === "/mirrors.json") return new Response(JSON.stringify({ official: bpOfficial(env), mirrors: bpPublicMirrors(), note: "Rotating daily subset of the listed pool; reserve mirrors are never published." }, null, 2), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
@@ -3804,7 +3874,7 @@ var index_default = {
         bpIsGatewayPath(url.pathname))
       return new Response(null, { status: 204 });
     if (url.pathname === CONFIG.PATH_SCRIPT) return serveOverride(req);
-    let targetUrl = UrlManager.resolveTarget(url, req);
+    let targetUrl = bpRootTarget || UrlManager.resolveTarget(url, req);
     // Top-level document = the only response allowed to name bp_page /
     // seed bp_base (q-bunproxy-promo-0055). Sec-Fetch-Dest is "iframe"
     // for subframes and "empty" for fetch/XHR HTML; absent headers
