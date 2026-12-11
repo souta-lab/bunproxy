@@ -83,7 +83,14 @@ function bpRetryTypeOk(ext, status, ctRaw) {
       // unknown-type bucket where catch-alls hide arbitrary files).
       return /(?:java|ecma)script$/.test(ct) || ct === "text/plain";
     case "css":
-      return ct === "text/css";
+      // text/plain passes typeOk only so the strong body sniff in
+      // bpRetryBodyOk can judge it (q-bunproxy-promo-0072 census:
+      // raw-host class serves real CSS as text/plain --
+      // raw.githubusercontent.com bootstrap/normalize/font-awesome,
+      // codeberg raw index.css -- while every real CDN measured
+      // serves text/css and no octet-stream CSS was observed, so
+      // octet-stream stays rejected, same as js in q-0070).
+      return ct === "text/css" || ct === "text/plain";
     case "json":
     case "map":
       return ct === "application/json" || ct.endsWith("+json") || ct === "text/plain";
@@ -129,7 +136,8 @@ function bpRetryTypeOk(ext, status, ctRaw) {
 // accept each other's magic -- CDNs negotiate formats). A same-family
 // placeholder (og PNG for a .png request) is indistinguishable by head
 // bytes and remains adopted; that cost is a wrong image, not a broken
-// script. Reads at most 512 bytes off a clone; the original stream
+// script. Reads at most 2048 bytes off a clone (q-0072: CSS license
+// comments and selector lists overflow 512); the original stream
 // stays untouched for transform.
 // Strong JS head check for the text/plain exception (q-0070). The
 // whitelist is deliberately narrow and case-sensitive: a false reject
@@ -155,26 +163,92 @@ function bpJsHeadOk(text) {
     /^(?:Object\.defineProperty|System\.register|define\s*\()/.test(t) ||
     /^[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*=[^=]/.test(t);
 }
+// Strong CSS head check for the text/plain exception (q-0072).
+// Prelude grammar + a declaration inside the first block are both
+// required (pi critique): plain-text error sentences, JSON, JS
+// bodies and markdown fail the prelude (unknown bare type tokens,
+// "=" outside attribute brackets, "(" not after a pseudo, ";" in
+// the prelude, JS keyword starts), and empty-block stubs
+// (body{}) fail the declaration check. A false reject only returns
+// to the pre-exception strict behaviour. Residual: a catch-all
+// serving a real CSS rule (body{margin:0}) is indistinguishable.
+const BP_CSS_ELEMENTS = new Set(("html head body title base link meta style script div span p a img picture source ul ol li dl dt dd table thead tbody tfoot tr td th caption colgroup col form input button select option optgroup textarea label fieldset legend datalist output h1 h2 h3 h4 h5 h6 header footer main nav section article aside figure figcaption address hgroup search video audio canvas svg path circle rect line polyline polygon g defs use symbol strong em small code pre blockquote q cite abbr time data mark ruby rt rp b i u s sub sup details summary dialog menu iframe embed object dfn kbd samp var wbr area map track").split(" "));
+function bpCssDeclOk(rest) {
+  const w = rest.slice(0, 1024);
+  return /(?:^\s*|[;{]\s*)(--[\w-]+|[*_]?-?[a-zA-Z_][\w-]*)\s*:\s*[^;{}\s]/.test(w) ||
+    /(?:--[\w-]+|[*_]?-?[a-zA-Z_][\w-]*)\s*:\s*\S[^;{}]*$/.test(w);
+}
+function bpCssHeadOk(text) {
+  let t = text.replace(/^\uFEFF/, "").replace(/\/\*[\s\S]*?\*\//g, " ");
+  const unclosed = t.indexOf("/*");
+  if (unclosed >= 0) t = t.slice(0, unclosed);
+  t = t.replace(/^\s+/, "");
+  for (;;) {
+    const m = t.match(/^@charset\s+(?:"[^"\r\n]+"|'[^'\r\n]+')\s*;/i) ||
+      t.match(/^@namespace\s+[^;{]+;/i) ||
+      t.match(/^@layer\s+[\w\-,\s]+;/i);
+    if (!m) break;
+    t = t.slice(m[0].length).replace(/^\s+/, "");
+  }
+  if (!t) return false;
+  if (/^@import(?![\w-])/i.test(t)) {
+    return /^@import\s+(?:url\(\s*(?:"[^"\s]+"|'[^'\s]+'|[^)\s]+)\s*\)|"[^"\s]+"|'[^'\s]+')\s*(?:[^{;]*);/i.test(t);
+  }
+  if (t[0] === "@") {
+    if (!/^@(?:-(?:webkit|moz|o|ms)-)?(?:media|supports|font-face|keyframes|page|layer|container|property|scope|starting-style|font-feature-values|counter-style|document|color-profile|position-try|viewport|font-palette-values)(?![\w-])/i.test(t)) return false;
+    const i = t.indexOf("{");
+    if (i < 0 || i > 1536 || t.slice(0, i).includes(";")) return false;
+    return bpCssDeclOk(t.slice(i + 1));
+  }
+  if (!/^[.#:*\[&a-zA-Z_|]/.test(t)) return false;
+  if (/^(?:function|const|let|var|return|export|class|if|for|while|switch|try|throw|new|typeof|await|async|import)(?![\w-])/.test(t)) return false;
+  const i = t.indexOf("{");
+  if (i <= 0 || i > 1536) return false;
+  const p = t.slice(0, i).replace(/"[^"\r\n]*"|'[^'\r\n]*'/g, "x");
+  if (!/^[A-Za-z0-9\s\-_.,#:\[\]()>+~|=&*^$\\]+$/.test(p)) return false;
+  if ((p.match(/\[/g) || []).length !== (p.match(/\]/g) || []).length) return false;
+  if ((p.match(/\(/g) || []).length !== (p.match(/\)/g) || []).length) return false;
+  if (/[>+~,]\s*$/.test(p) || /^\s*[>+~,)]/.test(p)) return false;
+  if (/[.#](?![-_a-zA-Z0-9\\])/.test(p)) return false;
+  if (p.replace(/\[[^\]]*\]/g, "").includes("=")) return false;
+  if (p.replace(/::?[a-zA-Z-][\w-]*\(/g, "").includes("(")) return false;
+  if (p.replace(/::?[a-zA-Z-][\w-]*(?:\([^)]*\))?/g, "").includes(":")) return false;
+  const bare = p.replace(/\[[^\]]*\]/g, " ")
+    .replace(/::?[a-zA-Z-][\w-]*(?:\([^)]*\))?/g, " ")
+    .replace(/[.#][-\w\\]+/g, " ");
+  for (const tok of bare.split(/[\s>+~,]+/)) {
+    if (!tok || tok === "*" || tok === "&") continue;
+    for (const part of tok.split("|")) {
+      if (!part || part === "*") continue;
+      const name = part.toLowerCase();
+      if (BP_CSS_ELEMENTS.has(name) || /^[a-z][a-z0-9]*-[a-z0-9-]+$/.test(name) ||
+          part.includes("\\") || tok.includes("|")) continue;
+      return false;
+    }
+  }
+  return bpCssDeclOk(t.slice(i + 1));
+}
 async function bpRetryBodyOk(ext, res, method, ctRaw) {
   const ct = (ctRaw || "").toLowerCase().split(";")[0].trim();
   const plainJs = (ext === "js" || ext === "mjs") && ct === "text/plain";
+  const plainCss = ext === "css" && ct === "text/plain";
   // HEAD carries no body to sniff, so the text/plain exception cannot
   // apply; script-CT candidates keep the existing length check.
-  if (method === "HEAD") return !plainJs && res.headers.get("Content-Length") !== "0";
+  if (method === "HEAD") return !plainJs && !plainCss && res.headers.get("Content-Length") !== "0";
   if (!res.body) return false;
   let head;
   try {
     const reader = res.clone().body.getReader();
     const chunks = [];
     let total = 0;
-    while (total < 512) {
+    while (total < 2048) {
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value);
       total += value.length;
     }
     try { await reader.cancel(); } catch {}
-    head = new Uint8Array(Math.min(total, 512));
+    head = new Uint8Array(Math.min(total, 2048));
     let off = 0;
     for (const c of chunks) {
       const take = Math.min(c.length, head.length - off);
@@ -195,6 +269,7 @@ async function bpRetryBodyOk(ext, res, method, ctRaw) {
       if (plainJs) return bpJsHeadOk(new TextDecoder().decode(head));
       return first !== 0x3c; // "<": HTML/XML error wearing a script CT
     case "css":
+      if (plainCss) return bpCssHeadOk(new TextDecoder().decode(head));
       return first !== 0x3c;
     case "json": case "map": {
       if (!"{[\"0123456789tfn-".includes(String.fromCharCode(first))) return false;
@@ -292,9 +367,12 @@ async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl) {
 }
 function bpAdoptRes(ext, res, ctRaw) {
   const ct = (ctRaw || "").toLowerCase().split(";")[0].trim();
-  if ((ext !== "js" && ext !== "mjs") || ct !== "text/plain") return res;
+  if (ct !== "text/plain" || (ext !== "js" && ext !== "mjs" && ext !== "css")) return res;
   const headers = new Headers(res.headers);
-  headers.set("Content-Type", "text/javascript; charset=utf-8");
+  // css likewise (q-0072): left as text/plain it would skip rewriteCss
+  // and nosniff stylesheet loads would refuse it. Census raw-host CSS
+  // is utf-8 throughout, matching the js precedent.
+  headers.set("Content-Type", ext === "css" ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8");
   return new Response(res.body, { status: res.status, headers });
 }
 var UrlManager = class {
