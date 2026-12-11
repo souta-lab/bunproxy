@@ -323,8 +323,20 @@ async function bpRetryBodyOk(ext, res, method, ctRaw) {
 // needs identity or generator context -- canary passes the same gates
 // AND (same Content-Length or ETag as the candidate: constant
 // placeholder) OR the dir itself is a known generator shape (/og/,
-// avatar, robohash, ...: name-generated placeholder, which identity
-// cannot catch, e.g. nodejs og). Everything else fails open: canary
+// avatar, robohash, thum.io/mshots screenshot generators, ...:
+// name-generated placeholder, which identity cannot catch, e.g.
+// nodejs og; thum.io measured q-0073 returning a name-varying GIF
+// with no Content-Length/ETag for nonexistent targets). The canary
+// carries the candidate's search minus identity/signature keys
+// (q-0073 transform-dir census): path-based transformers
+// (Cloudinary/imgix/ImageKit/Photon/Gumlet) 404 the canary with or
+// without transform params, so legit rescue is untouched, while
+// search-side fallback (imgix default=) and search-side transforms
+// (?w=) now fire for the canary under the same conditions as the
+// candidate, aligning Content-Length for the identity check.
+// Identity keys (url= for wsrv/microlink/Next) are stripped so the
+// canary does not return the candidate's own image and reject a
+// legit identity-in-search rescue. Everything else fails open: canary
 // error/timeout/429/403/3xx/type-or-body mismatch adopts the candidate,
 // and a differing-body canary in a non-generator dir adopts too
 // (mixed-dir residual accepted). At most 2 probes per request, no
@@ -333,17 +345,26 @@ const BP_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "ico
 function bpGeneratorDir(dir) {
   try {
     const u = new URL(dir);
-    return /(?:^|[/._-])(og|opengraph|avatar|avatars|dicebear|robohash|dummyimage|placehold|placeholder|gravatar|ui-avatars)(?:[/._-]|$)/i
+    return /(?:^|[/._-])(og|opengraph|avatar|avatars|dicebear|robohash|dummyimage|placehold|placeholder|gravatar|ui-avatars|thum|mshots)(?:[/._-]|$)/i
       .test(u.hostname + u.pathname);
   } catch { return false; }
 }
-async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl) {
+const BP_CANARY_STRIP_KEYS = new Set(["url", "src", "target", "u", "uri",
+  "image", "img", "domain", "host", "site", "page", "href", "link",
+  "source", "input", "file", "path", "ssl", "s", "sig", "signature",
+  "token", "expires", "key"]);
+async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl, search) {
   if (!BP_IMAGE_EXTS.has(ext)) return true;
   let canary;
   try {
     const rand = [...crypto.getRandomValues(new Uint8Array(8))]
       .map((b) => b.toString(16).padStart(2, "0")).join("");
-    const canaryUrl = new URL(`./bp-canary-${rand}.${ext}`, dir).href;
+    const cu = new URL(`./bp-canary-${rand}.${ext}`, dir);
+    if (search) {
+      for (const [k, v] of new URLSearchParams(search))
+        if (!BP_CANARY_STRIP_KEYS.has(k.toLowerCase())) cu.searchParams.append(k, v);
+    }
+    const canaryUrl = cu.href;
     if (isBlockedTarget(canaryUrl)) return true;
     canary = await fetch(canaryUrl, {
       method: "GET",
@@ -2829,7 +2850,7 @@ var index_default = {
               const ext = rootAsset[2].toLowerCase();
               const typeOk = bpRetryTypeOk(ext, retryRes.status, ct) && await bpRetryBodyOk(ext, retryRes, req.method, ct);
               const canaryOk = !typeOk || !BP_IMAGE_EXTS.has(ext) || canaries >= 2 ||
-                (canaries++, await bpCanaryOk(ext, dir, retryRes, req.headers, req.url));
+                (canaries++, await bpCanaryOk(ext, dir, retryRes, req.headers, req.url, tu.search));
               if (typeOk && canaryOk) return ContentRewriter.transform(bpAdoptRes(ext, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
