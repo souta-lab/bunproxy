@@ -88,11 +88,14 @@ function bpB64UrlDecode(str) {
   const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
   return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
 }
+function bpOriginHash(origin) {
+  return bpPathHash(origin) + bpPathHash(origin + "#bp_c");
+}
 function bpBridgeSetCookies(rawCookies, targetUrl) {
   const out = [];
   let origin;
   try { origin = new URL(targetUrl).origin; } catch { return out; }
-  const prefix = "bp_c_" + bpPathHash(origin) + "_";
+  const prefix = "bp_c_" + bpOriginHash(origin) + "_";
   for (const raw of rawCookies || []) {
     const semi = raw.indexOf(";");
     const pair = (semi >= 0 ? raw.slice(0, semi) : raw).trim();
@@ -100,12 +103,13 @@ function bpBridgeSetCookies(rawCookies, targetUrl) {
     if (eq <= 0) continue;
     const name = pair.slice(0, eq).trim();
     const value = pair.slice(eq + 1).trim();
-    if (!name || name.startsWith("bp_")) continue;
+    if (!name) continue;
     const attrs = semi >= 0 ? raw.slice(semi + 1) : "";
     const encoded = encodeURIComponent(value);
     if (encoded.length > 3800) continue;
+    const ss = attrs.match(/(?:^|;)\s*samesite\s*=\s*(lax|strict|none)/i);
     let cookie = prefix + bpB64UrlEncode(name) + "=" + encoded +
-      "; Path=/; SameSite=Lax; Secure";
+      "; Path=/; SameSite=" + (ss ? ss[1][0].toUpperCase() + ss[1].slice(1).toLowerCase() : "Lax") + "; Secure";
     const maxAge = attrs.match(/(?:^|;)\s*max-age\s*=\s*(-?\d+)/i);
     const expires = attrs.match(/(?:^|;)\s*expires\s*=\s*([^;]+)/i);
     if (maxAge) cookie += "; Max-Age=" + Math.min(Number(maxAge[1]), 34560000);
@@ -122,7 +126,7 @@ function bpBridgeSetCookies(rawCookies, targetUrl) {
 function bpRealCookiePairs(cookieHeader, targetUrl) {
   const bridge = new Map(), plain = new Map();
   let prefix = null;
-  try { prefix = "bp_c_" + bpPathHash(new URL(targetUrl).origin) + "_"; } catch {}
+  try { prefix = "bp_c_" + bpOriginHash(new URL(targetUrl).origin) + "_"; } catch {}
   for (const part of (cookieHeader || "").split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
@@ -130,7 +134,7 @@ function bpRealCookiePairs(cookieHeader, targetUrl) {
     const value = part.slice(eq + 1).trim();
     if (prefix && name.startsWith(prefix)) {
       try { bridge.set(bpB64UrlDecode(name.slice(prefix.length)), decodeURIComponent(value)); } catch {}
-    } else if (!name.startsWith("bp_")) {
+    } else if (!/^(bp_page|bp_base|bp_b_[0-9a-f]{8}|bp_p_[0-9a-f]{8}|bp_c_[0-9a-f]{8}([0-9a-f]{8})?_.*)$/.test(name)) {
       if (!plain.has(name)) plain.set(name, value);
     }
   }
@@ -1745,7 +1749,16 @@ var CLIENT_SCRIPT = `
             list.forEach(c => {
                 const [pair] = c.split(";");
                 const [k, ...v] = pair.split("=");
-                if (k) map[k.trim()] = v.join("=").trim();
+                if (!k) return;
+                const key = k.trim();
+                // Deletion cookies must delete (q-bunproxy-promo-0078):
+                // ingest used to store name= and resurrect it on
+                // fetch/XHR after logout/expiry.
+                if (/(?:^|;)\s*max-age\s*=\s*0*(?:;|$)/i.test(c) ||
+                    (/(?:^|;)\s*expires\s*=\s*([^;]+)/i.test(c) &&
+                     Date.parse(c.match(/(?:^|;)\s*expires\s*=\s*([^;]+)/i)[1]) <= Date.now()))
+                    delete map[key];
+                else map[key] = v.join("=").trim();
             });
             CookieJar.set(map);
         },
