@@ -186,6 +186,37 @@ function bpDeniedPage(tu, status, title, observation) {
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
   }});
 }
+// Upstream 52x conversion (q-bunproxy-promo-0095, measured 2026-12-11):
+// Akamai hosts (wapo/united/bestbuy) drop the connection for curl /
+// python-requests user agents from Worker egress; the Cloudflare
+// subrequest layer synthesizes a 520 response whose error page names
+// THIS zone (s0u7a.net), and rewriteHtml then served it as if it were
+// the target page (boot script injected, /cdn-cgi links proxified
+// against the target). Browser user agents answered 200 18/18 in the
+// same matrix, so real-browser impact was nil; the defect is the
+// misleading presentation, plus transient resets for real browsers
+// hitting the same class. 520-527 is Cloudflare-proprietary, never a
+// target application's own status semantics, so a 52x becomes an honest 502 (original code kept in the body).
+// No retry: the measured drop is deterministic per UA (2 rounds,
+// every variant), and retrying 524 would double the timeout wall
+// clock (pi audit q-0095).
+function bpUpstream52xPage(req, res, targetUrl) {
+  if (res.status < 520 || res.status > 527) return null;
+  let tu;
+  try { tu = new URL(targetUrl); } catch { return null; }
+  if (req.method === "GET" && bpIsHtmlNavigation(req)) {
+    return bpDeniedPage(tu, 502,
+      "Could not reach " + tu.hostname,
+      "The connection to <strong>" + bpEscapeHtml(tu.hostname) +
+      "</strong> failed or was reset upstream (Cloudflare error " +
+      res.status + ").");
+  }
+  return new Response(
+    req.method === "HEAD" ? null :
+    "Proxy Error: upstream connection failed (Cloudflare error " + res.status + ")",
+    { status: 502, headers: { "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+}
 async function bpUpstreamDeniedPage(req, res, targetUrl) {
   if (req.method !== "GET") return null;
   let tu;
@@ -3822,7 +3853,9 @@ var index_default = {
               headers: HeaderManager.prepareRequest(req.headers, embedUrl, req.url),
               redirect: "manual"
             });
-            if (!isSorry(embedRes)) return ContentRewriter.transform(embedRes, embedUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
+          const embed52x = bpUpstream52xPage(req, embedRes, embedUrl);
+          if (embed52x) return embed52x;
+          if (!isSorry(embedRes)) return await ContentRewriter.transform(embedRes, embedUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
           }
         }
       }
@@ -3928,7 +3961,7 @@ var index_default = {
               const spaExt = (tu.pathname.match(/\.(css|js|mjs)$/i) || [])[1].toLowerCase();
               if (bpRetryTypeOk(spaExt, retryRes.status, ct) && await bpRetryBodyOk(spaExt, retryRes, req.method, ct)) {
                 try { if (res.body) await res.body.cancel(); } catch {}
-                return ContentRewriter.transform(bpAdoptRes(spaExt, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+                return await ContentRewriter.transform(bpAdoptRes(spaExt, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               }
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
@@ -4007,16 +4040,24 @@ var index_default = {
                   try { if (out.body) await out.body.cancel(); } catch {}
                   return new Response(null, { status: out.status, headers });
                 }
-                return ContentRewriter.transform(adopted, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+                return await ContentRewriter.transform(adopted, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               }
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
           }
         } catch {}
       }
+      const page52x = bpUpstream52xPage(req, res, targetUrl);
+      if (page52x) {
+        try { if (res.body) await res.body.cancel(); } catch {}
+        return page52x;
+      }
       const deniedPage = await bpUpstreamDeniedPage(req, res, targetUrl);
       if (deniedPage) return deniedPage;
-      return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
+      // Awaited (q-bunproxy-promo-0095): an unawaited transform rejection
+      // (upstream body abort inside rewriteHtml's arrayBuffer) escaped
+      // this catch and surfaced as a Cloudflare 520 naming this zone.
+      return await ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
     } catch (e) {
       return new Response(`Proxy Error: ${String(e)}`, { status: 502 });
     }
