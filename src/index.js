@@ -1791,6 +1791,7 @@ var CLIENT_SCRIPT = `
 (function() {
     const CFG = {
         PARAM: "${CONFIG.PARAM_TARGET}",
+        PARAM_FALLBACK: "${CONFIG.PARAM_FALLBACK}",
         COOKIE_KEY_REQ: "${CONFIG.HEADER_REQ_COOKIE}",
         COOKIE_KEY_RES: "${CONFIG.HEADER_RES_COOKIE}",
         TARGET_KEY_RES: "${CONFIG.HEADER_RES_TARGET}",
@@ -1987,39 +1988,118 @@ var CLIENT_SCRIPT = `
     }
 
     // --- Cookie Jar ---
-    // Path-aware jar (q-bunproxy-promo-0082): entries are keyed
-    // name+SEP+cookiePath so same-name cookies on different Paths
-    // no longer collapse on the fetch/XHR route (the bridge was
-    // fixed in q-0081; the jar still mixed them). Legacy name-only
-    // entries read as Path=/ and imported once from the legacy
-    // storage key (cj_<origin> -> cj2_<origin>, so a stale tab
-    // running the old script never sees SEP keys as cookie names).
-    // Ingest computes the RFC 6265 default-path from
-    // the pathname of the request that produced the Set-Cookie
-    // (for fetch/XHR the final redirect hop -- intermediate hops
-    // only the bridge sees); toHeader sends only path-matching
-    // entries, longest Path wins, mirroring browser send order.
+    // Origin-keyed jar (q-bunproxy-promo-0084): buckets are
+    // cj3_<effective target origin>, so a cross-origin fetch's
+    // Set-Cookie lands in that origin's bucket and is only ever
+    // sent back to the same origin. Before this the bucket was the
+    // PAGE origin (cj2_<page origin>, q-0082 path-aware entries),
+    // so cookies set by origin B while visiting A mixed into A's
+    // bucket and went out to any origin whose path matched (the
+    // bridge was already origin-separated, q-0081). Entries stay
+    // name+SEP+cookiePath inside the bucket; ingest computes the
+    // RFC 6265 default-path from the effective target pathname
+    // (X-Proxy-Target-Url names the URL that produced the
+    // Set-Cookies, q-0082); toHeader sends only path-matching
+    // entries, longest Path wins. Domain attributes are ignored,
+    // exact origin only, matching the bridge (a Domain=.example.com
+    // cookie no longer reaches sibling subdomains via the jar;
+    // the bridge never carried it there either).
+    // Migration: cj2/cj_ buckets are imported once, only when that
+    // origin is the page target (a cross-origin fetch must not
+    // pull a possibly mixed legacy bucket into cj3), guarded by a
+    // cj3m_<origin> marker so deleted cookies never resurrect
+    // from the legacy copy. Existing cj3 entries win over imported
+    // ones. The legacy keys are left in place for stale tabs still
+    // running the old script; new tabs never read them again.
     const CookieJar = {
         SEP: String.fromCharCode(1),
-        key: () => "cj2_" + (currentTarget ? new URL(currentTarget).origin : "default"),
-        legacyKey: () => "cj_" + (currentTarget ? new URL(currentTarget).origin : "default"),
-        get: () => {
-            let raw = null;
-            try { raw = localStorage.getItem(CookieJar.key()); } catch { return {}; }
-            if (raw !== null) {
-                try { return JSON.parse(raw || "{}"); } catch { return {}; }
-            }
-            // One-time legacy import: name-only entries as Path=/.
-            const map = {};
+        key: (origin) => "cj3_" + origin,
+        // Effective target {origin, pathname, viaProxy} for a URL.
+        // kind "raw": the X-Proxy-Target-Url header value, a bare
+        // upstream URL -- its query is never interpreted (it may
+        // itself contain a __proxy_target__ parameter). kind
+        // "proxy": a request/response URL; only a same-origin
+        // /proxy path has its target parameter unwrapped (nested
+        // proxy URLs up to the server's depth of 4), a direct
+        // cross-origin URL names its own origin. Anything else
+        // (same-origin non-proxy, data:/blob:, opaque origin)
+        // returns null: callers send nothing and ingest drops,
+        // never falling back to the page bucket.
+        targetOf: (url, kind) => {
             try {
-                const legacy = JSON.parse(localStorage.getItem(CookieJar.legacyKey()) || "{}");
-                for (const k in legacy)
-                    map[encodeURIComponent(k) + CookieJar.SEP + "/"] = legacy[k];
-            } catch(e) {}
-            try { CookieJar.set(map); } catch(e) {}
-            return map;
+                if (!url) return null;
+                let u = new URL(url, window.location.href);
+                if (kind === "raw") {
+                    return /^https?:$/.test(u.protocol)
+                        ? { origin: u.origin, pathname: u.pathname, viaProxy: true } : null;
+                }
+                let viaProxy = false;
+                for (let depth = 0; depth < 4; depth++) {
+                    if (u.origin !== window.location.origin)
+                        return /^https?:$/.test(u.protocol)
+                            ? { origin: u.origin, pathname: u.pathname, viaProxy } : null;
+                    if (u.pathname !== CFG.PROXY_PATH &&
+                        u.pathname.indexOf(CFG.PROXY_PATH + "/") !== 0) return null;
+                    const t = u.searchParams.get(CFG.PARAM) ||
+                        u.searchParams.get(CFG.PARAM_FALLBACK);
+                    if (!t) return null;
+                    viaProxy = true;
+                    u = new URL(t, window.location.href);
+                }
+                return (u.origin !== window.location.origin && /^https?:$/.test(u.protocol))
+                    ? { origin: u.origin, pathname: u.pathname, viaProxy: true } : null;
+            } catch(e) { return null; }
         },
-        set: (map) => localStorage.setItem(CookieJar.key(), JSON.stringify(map)),
+        pageTarget: () => {
+            try {
+                const u = new URL(currentTarget);
+                return /^https?:$/.test(u.protocol)
+                    ? { origin: u.origin, pathname: u.pathname, viaProxy: true } : null;
+            } catch(e) { return null; }
+        },
+        // Pure read: never creates a bucket key (fetch targets are
+        // unbounded; empty keys must not accumulate per origin).
+        get: (origin) => {
+            try {
+                const raw = localStorage.getItem(CookieJar.key(origin));
+                if (raw === null) return {};
+                const map = JSON.parse(raw || "{}");
+                return (map && typeof map === "object") ? map : {};
+            } catch(e) { return {}; }
+        },
+        set: (origin, map) => {
+            try {
+                if (Object.keys(map).length)
+                    localStorage.setItem(CookieJar.key(origin), JSON.stringify(map));
+                else localStorage.removeItem(CookieJar.key(origin));
+            } catch(e) {}
+        },
+        migratePage: () => {
+            const page = CookieJar.pageTarget();
+            if (!page) return;
+            try {
+                if (localStorage.getItem("cj3m_" + page.origin) !== null) return;
+                const imported = {};
+                const cj2 = localStorage.getItem("cj2_" + page.origin);
+                if (cj2 !== null) {
+                    const legacy = JSON.parse(cj2 || "{}");
+                    for (const k in legacy) {
+                        const i = k.indexOf(CookieJar.SEP);
+                        if (i > 0 && k.charAt(i + 1) === "/") imported[k] = legacy[k];
+                    }
+                } else {
+                    const legacy = JSON.parse(
+                        localStorage.getItem("cj_" + page.origin) || "{}");
+                    for (const k in legacy)
+                        imported[encodeURIComponent(k) + CookieJar.SEP + "/"] = legacy[k];
+                }
+                const map = CookieJar.get(page.origin);
+                for (const k in imported)
+                    if (!(k in map)) map[k] = imported[k];
+                CookieJar.set(page.origin, map);
+                localStorage.setItem("cj3m_" + page.origin, "1");
+            } catch(e) {}
+        },
         cookiePath: (c, reqPath) => {
             const semi = c.indexOf(";");
             const attrs = semi >= 0 ? c.slice(semi + 1) : "";
@@ -2032,14 +2112,15 @@ var CLIENT_SCRIPT = `
             }
             return p;
         },
-        ingest: (list, reqPath) => {
-            if (!Array.isArray(list)) return;
-            const map = CookieJar.get();
+        ingest: (list, target) => {
+            if (!Array.isArray(list) || !list.length || !target) return;
+            const map = CookieJar.get(target.origin);
             list.forEach(c => {
                 const [pair] = c.split(";");
                 const [k, ...v] = pair.split("=");
                 if (!k || !k.trim()) return;
-                const key = encodeURIComponent(k.trim()) + CookieJar.SEP + CookieJar.cookiePath(c, reqPath);
+                const key = encodeURIComponent(k.trim()) + CookieJar.SEP +
+                    CookieJar.cookiePath(c, target.pathname);
                 // Deletion cookies must delete (q-bunproxy-promo-0078),
                 // and only their own (name, Path) entry (q-0082).
                 const semi = c.indexOf(";");
@@ -2050,14 +2131,16 @@ var CLIENT_SCRIPT = `
                     delete map[key];
                 else map[key] = v.join("=").trim();
             });
-            CookieJar.set(map);
+            CookieJar.set(target.origin, map);
         },
-        toHeader: (reqPath) => {
-            const rp = reqPath || "/";
-            const map = CookieJar.get();
+        toHeader: (target) => {
+            if (!target) return "";
+            const rp = target.pathname || "/";
+            const map = CookieJar.get(target.origin);
             const best = {};
             for (const k in map) {
                 const i = k.indexOf(CookieJar.SEP);
+                if (i < 0) continue;
                 let name = k.slice(0, i);
                 try { name = decodeURIComponent(name); } catch(e) {}
                 const cp = k.slice(i + 1);
@@ -2070,24 +2153,13 @@ var CLIENT_SCRIPT = `
             return Object.entries(best)
                 .sort((a, b) => b[1].len - a[1].len)
                 .map(([k, e]) => k + "=" + e.value).join("; ");
-        },
-        // Pathname of the upstream target behind a proxy URL (or of
-        // a direct cross-origin URL); falls back to the page target.
-        targetPath: (proxyUrl) => {
-            try {
-                if (proxyUrl) {
-                    const u = new URL(proxyUrl, window.location.href);
-                    const t = u.searchParams.get(CFG.PARAM);
-                    if (t) return new URL(t).pathname;
-                    if (u.origin !== window.location.origin) return u.pathname;
-                }
-            } catch(e) {}
-            try { return currentTarget ? new URL(currentTarget).pathname : "/"; }
-            catch(e) { return "/"; }
         }
     };
-    // Initial Ingest
-    if (window.__INITIAL_COOKIES__) CookieJar.ingest(window.__INITIAL_COOKIES__, CookieJar.targetPath(null));
+    CookieJar.migratePage();
+    // Initial Ingest: the document's own target origin is the one
+    // place the page target is the correct attribution.
+    if (window.__INITIAL_COOKIES__)
+        CookieJar.ingest(window.__INITIAL_COOKIES__, CookieJar.pageTarget());
 
     // --- URL Rewriter ---
     // Client-side asset-dir memory: the server bp_base cookie is not
@@ -2282,7 +2354,15 @@ var CLIENT_SCRIPT = `
         let url = input instanceof Request ? input.url : input;
         url = proxify(url);
         const headers = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
-        const cookies = CookieJar.toHeader(CookieJar.targetPath(url));
+        // Send-time snapshot (q-bunproxy-promo-0084): the bucket is
+        // the request's effective target origin, fixed now so a
+        // later SPA navigation cannot re-attribute the response.
+        // Only proxied requests carry the jar header; a direct
+        // cross-origin fetch gains nothing from X-Proxy-Cookie
+        // (only the Worker translates it) and would trip CORS.
+        const jarTarget = CookieJar.targetOf(url, "proxy");
+        const cookies = (jarTarget && jarTarget.viaProxy)
+            ? CookieJar.toHeader(jarTarget) : "";
         if (cookies) headers.set(CFG.COOKIE_KEY_REQ, cookies);
         let reqInput = url;
         let newInit = { ...init, headers };
@@ -2327,7 +2407,13 @@ var CLIENT_SCRIPT = `
                             const candPath = d + t.pathname.replace(/^\\//, "");
                             if (candPath === t.pathname) continue;
                             const cand = proxify(base.origin + candPath + t.search);
-                            const r2 = await origFetch(cand, { ...newInit, method: "GET" });
+                            const candHeaders = new Headers(headers);
+                            const candCookies = CookieJar.toHeader(
+                                CookieJar.targetOf(cand, "proxy"));
+                            if (candCookies) candHeaders.set(CFG.COOKIE_KEY_REQ, candCookies);
+                            else candHeaders.delete(CFG.COOKIE_KEY_REQ);
+                            const r2 = await origFetch(cand,
+                                { ...newInit, method: "GET", headers: candHeaders });
                             if (r2.status !== 404) { res = r2; break; }
                         }
                     }
@@ -2338,7 +2424,8 @@ var CLIENT_SCRIPT = `
         // Response Cookies
         const setCookies = res.headers.get(CFG.COOKIE_KEY_RES);
         if (setCookies) CookieJar.ingest(JSON.parse(setCookies),
-            CookieJar.targetPath(res.headers.get(CFG.TARGET_KEY_RES) || res.url || url));
+            CookieJar.targetOf(res.headers.get(CFG.TARGET_KEY_RES), "raw") ||
+            jarTarget || CookieJar.targetOf(res.url, "proxy"));
         
         return res;
     };
@@ -2351,7 +2438,9 @@ var CLIENT_SCRIPT = `
     };
     const origXhrSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function(body) {
-        const cookies = CookieJar.toHeader(CookieJar.targetPath(this.__bpProxyUrl));
+        this.__bpJarTarget = CookieJar.targetOf(this.__bpProxyUrl, "proxy");
+        const cookies = (this.__bpJarTarget && this.__bpJarTarget.viaProxy)
+            ? CookieJar.toHeader(this.__bpJarTarget) : "";
         if (cookies) this.setRequestHeader(CFG.COOKIE_KEY_REQ, cookies);
         
         if (!this.__bpJarListener) { this.__bpJarListener = true;
@@ -2359,7 +2448,9 @@ var CLIENT_SCRIPT = `
             if (this.readyState === 4) {
                 const h = this.getResponseHeader(CFG.COOKIE_KEY_RES);
                 if (h) CookieJar.ingest(JSON.parse(h),
-                    CookieJar.targetPath(this.getResponseHeader(CFG.TARGET_KEY_RES) || this.responseURL || this.__bpProxyUrl));
+                    CookieJar.targetOf(this.getResponseHeader(CFG.TARGET_KEY_RES), "raw") ||
+                    this.__bpJarTarget ||
+                    CookieJar.targetOf(this.responseURL, "proxy"));
             }
         }); }
         return origXhrSend.call(this, body);
