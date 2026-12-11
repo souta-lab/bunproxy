@@ -51,10 +51,16 @@ bunx wrangler deploy --config wrangler.jsonc
 
 ## 📜 ライセンス / License
 
-MIT License with Mirror Attribution Condition（[LICENSE](LICENSE)）。
-公開ミラーを立てる場合、フッターの公式リンク
-（https://bunproxy.s0u7a.f5.si/）と著作権表示の保持が必須で、外すと
-許諾が失効します。ミラー規約の詳細は [docs/MIRROR.md](docs/MIRROR.md)。
+BunProxy License（[LICENSE](LICENSE)、自作ライセンス）。
+使用・改変・商用利用は自由ですが、公開ミラーを立てる場合は
+フッターの公式リンク（https://bunproxy.s0u7a.f5.si/）と著作権表示の
+保持、canonical の本命向き、プロキシ経路の noindex、プロキシ先
+ページへの広告注入禁止が必須条件で、破ると許諾が失効します。
+公式を名乗ることも禁止です。ミラー規約の詳細は
+[docs/MIRROR.md](docs/MIRROR.md)。
 
-Public mirrors must keep the footer link to the official site and the
-copyright attribution — that is a condition of the license, not a request.
+Free to use, modify, and sell — but public mirrors must keep the footer
+link to the official site and the copyright attribution, point their
+canonical at the official landing page, keep proxied pages noindex, and
+never inject ads into proxied pages. Those are conditions of the
+license, not requests, and breaking them ends your permission.

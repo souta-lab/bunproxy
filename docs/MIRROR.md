@@ -47,10 +47,9 @@ landing page, so users and site owners know who runs it.
 
 ## Mirror rules (required by the license)
 
-Running a public mirror is licensed under the MIT License with Mirror
-Attribution Condition (see `LICENSE`). The link back is not a request —
-it is a license condition, and breaching it terminates your permission
-to use the software:
+Running a public mirror is licensed under the BunProxy License (see
+`LICENSE`). The rules below are license conditions, not requests —
+breaching any of them terminates your permission to use the software:
 
 - **Footer link to the official site and copyright attribution are
   mandatory.** Your landing page footer must visibly keep the link to
@@ -60,6 +59,9 @@ to use the software:
 - **Proxied paths stay `noindex`** (`X-Robots-Tag` + robots disallow).
 - **No ad injection into proxied pages** (see `docs/ADS.md`). Ads may
   only live in the landing-page slot or the optional interstitial.
+- **Do not claim to be official.** You may describe your deployment as a
+  BunProxy mirror, and listed mirrors may say they are listed, but no
+  mirror is the official site or endorsed by souta-lab.
 
 ## What is built in (keep it)
 

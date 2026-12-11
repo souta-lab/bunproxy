@@ -1,37 +1,67 @@
-MIT License with Mirror Attribution Condition
-
-This is the MIT License with one additional condition (marked below).
-Everything else is the standard MIT text.
+BunProxy License
 
 Copyright (c) 2026 souta-lab
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Permission
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+You may use, copy, modify, publish, distribute, and sell copies of this
+software, in whole or in part, for any purpose including commercial use,
+and you may let others do the same, as long as you follow the conditions
+below. This permission covers the software as provided by souta-lab and
+any modified version you make of it.
 
-Additional condition — public mirrors must link back:
-If you operate a publicly accessible deployment (mirror) of the Software,
-in whole or in substantial part, the landing page of that deployment must
-visibly retain, in its footer, (a) a link to the official BunProxy site
-(https://bunproxy.s0u7a.f5.si/) and (b) the copyright attribution to
-souta-lab, substantially as shipped in the Software. Removing, hiding, or
-obscuring that link or attribution is a breach of this license.
+2. Notices
 
-If you breach any condition of this license, the permission granted above
-terminates automatically, and you must stop using, copying, and operating
-the Software until the breach is cured and permission is reinstated by the
-copyright holder.
+Every copy or substantial portion of the software must keep this license
+text and the copyright notice above.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. Conditions for public mirrors
+
+If you run a publicly accessible deployment ("mirror") of this software,
+in whole or in substantial part, all of the following are conditions of
+your permission to do so:
+
+(a) Link back. The landing page of your mirror must visibly keep, in its
+    footer and substantially as shipped, (i) a link to the official
+    BunProxy site, https://bunproxy.s0u7a.f5.si/, and (ii) the copyright
+    attribution to souta-lab. Removing, hiding, shrinking, or otherwise
+    obscuring that link or attribution breaks this condition.
+
+(b) Canonical. The landing page must declare the official landing page
+    (per language) as its canonical URL, as shipped.
+
+(c) No indexing of proxied pages. Responses served through the proxy
+    must carry a noindex directive (as shipped, `X-Robots-Tag`), and
+    robots rules must keep crawlers out of the proxy paths.
+
+(d) No ad injection. You must not insert advertising, tracking, or other
+    content into pages fetched through the proxy. Ads may only appear in
+    the landing-page slot and the optional pre-proxy interstitial that
+    ship with the software.
+
+(e) Your responsibility. You operate your mirror at your own cost and
+    risk, and you are responsible for your domain, your users, and
+    answering abuse reports about your mirror.
+
+4. Name and official status
+
+This license does not grant any right to the BunProxy name or branding
+beyond describing your deployment truthfully as a BunProxy mirror. You
+must not present your mirror as the official BunProxy site or as
+endorsed by souta-lab. Mirrors listed on the official mirror list
+(https://bunproxy.s0u7a.f5.si/mirrors) may state that they are listed
+there; listing does not make a mirror official.
+
+5. Termination
+
+If you break any condition of this license, your permission ends
+automatically and immediately. You must then stop using, copying,
+distributing, and operating the software. Permission can only come back
+if you fix the breach and souta-lab reinstates it in writing.
+
+6. No warranty
+
+The software is provided as is, with no warranty of any kind. souta-lab
+is not liable for any damage, loss, claim, or cost arising from using,
+copying, modifying, distributing, or operating the software, even if
+souta-lab was told such damage was possible.
