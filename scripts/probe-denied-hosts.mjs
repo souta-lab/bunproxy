@@ -3,6 +3,7 @@
 // host table (src/index.js bpUpstreamDeniedPage, q-0077..q-0086).
 //
 //   node scripts/probe-denied-hosts.mjs [--rounds N] [--json]
+//                                       [--ua curl|browser|both]
 //                                       [--base https://bunproxy.s0u7a.net]
 //
 // Fetches every registered host and the negative controls through the
@@ -19,23 +20,51 @@
 //   OTHER         anything else (status recorded)
 //   NETWORK       curl itself failed (no HTTP response)
 //
-// Per-host expected class sets encode the known response-class split
-// (q-0085/q-0086: downloads root answers 404 to curl nav, sourceforge
-// .io draws redirect to the apex), so an unexpected class on a
-// registered host -- the shape a condition drift actually takes --
-// alerts instead of passing silently. A registered host with no
-// EXPLAINED and no RAW in a run is reported DORMANT: one run cannot
-// distinguish challenge disappearance from a non-challenge draw, so
-// disappearance is judged over repeated runs.
+// Two UA axes (q-0090): the response class splits on UA, not on a
+// random draw -- q-0088 measured sourceforge.io apex answering
+// curl-UA nav with 301 to the apex (registration never fires, the
+// host reads DORMANT) and browser-UA nav with the 403 challenge
+// class 4/4 (registration fires). downloads.sourceforge.net splits
+// the same way (curl-UA nav 404, browser-UA nav challenge, q-0090).
+// A curl-UA-only probe therefore systematically misses the challenge
+// class on exactly the hosts whose registration it exists to verify.
+// The browser axis is the firing-proof axis and gets --rounds rounds
+// (default 3); the curl axis is the legacy baseline / split contrast
+// and gets 1 round when both axes run (--ua curl alone restores
+// --rounds on the curl axis). Expected classes and reviewed RAW
+// classes are per-axis: a class reviewed on one axis is a new fact
+// on the other. The browser bundle is a Firefox UA plus the
+// navigation headers Firefox sends (no sec-ch-ua: Firefox does not
+// send client hints; no hand-written Accept-Encoding: --compressed
+// advertises what curl can actually decode). It is still a synthetic
+// client -- curl TLS fingerprint under a Firefox UA -- so if
+// Cloudflare starts scoring that mismatch, this axis stops
+// representing a real browser; real-browser checks stay a separate
+// path. The UA string is pinned for reproducibility (Firefox 128,
+// pinned 2026-12-11 q-0090); when it is bumped, record the date/q
+// here, because the baseline classes may move with it.
+//
+// Per-host, per-axis expected class sets encode the known
+// response-class split, so an unexpected class on a registered host
+// -- the shape a condition drift actually takes -- alerts instead of
+// passing silently. A registered host is DORMANT only when neither
+// axis produced EXPLAINED or RAW: one run cannot distinguish
+// challenge disappearance from a non-challenge draw, so
+// disappearance is judged over repeated runs (and a disappearance
+// claim needs a direct-connection check, not just proxied draws).
+// EXPLAINED mixed with RAW on one axis alerts as intermittent: that
+// request really did not get the explanation.
 // Extra controls: subresource fetches on one host per refusal family
 // and a *.sourceforge.io project subdomain must never be EXPLAINED
-// (fail-open / apex-only registration guards).
+// on either axis (fail-open / apex-only registration guards; the
+// keepass browser-axis RAW-CHALLENGE passthrough is the normal
+// state, q-0088/q-0090).
 //
 // Exit codes: 0 clean, 1 ALERT (registered host broken/unexpected, or
 // a control unexpectedly EXPLAINED), 2 probe fault (sanity control
 // failed or every fetch NETWORK), 3 NOTICE only (negative control
-// newly answering RAW-CHALLENGE/RAW-DENY: registration review
-// candidate, not an outage).
+// newly answering RAW-CHALLENGE/RAW-DENY on an axis where that class
+// was not reviewed: registration review candidate, not an outage).
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,37 +78,61 @@ const opt = (name, dflt) => {
 const ROUNDS = Math.max(1, Number(opt("--rounds", "3")) || 3);
 const BASE = opt("--base", "https://bunproxy.s0u7a.net").replace(/\/$/, "");
 const JSON_OUT = args.includes("--json");
+const UA_OPT = opt("--ua", "both");
+if (!["curl", "browser", "both"].includes(UA_OPT)) {
+  console.error("--ua must be curl|browser|both");
+  process.exit(2);
+}
+const AXES = UA_OPT === "both" ? ["curl", "browser"] : [UA_OPT];
 
-// [target, expected classes] -- anything outside the set alerts.
+// [target, {axis: expected classes}] -- anything outside the set
+// alerts. Browser-axis sets drop the curl-axis OTHER allowance on
+// downloads: browser-UA nav drew the challenge 3/3 (q-0090), so an
+// OTHER there is a new class to review, not a known draw. The curl
+// OTHER(404) allowance is a period-dependent class (q-0085 curl nav
+// drew challenge 16/16, q-0087/q-0090 curl nav draws 404), reviewed
+// 2026-12-11; it is not a permanent unconditional allowance.
 const REGISTERED = [
-  ["https://sourceforge.net/", ["EXPLAINED", "REDIRECT", "OK"]],
-  ["https://www.sourceforge.net/", ["EXPLAINED", "REDIRECT", "OK"]],
-  // root is not a user URL: curl nav draws 404, browsers redirect to
-  // the apex, some clients draw the challenge (q-0085).
+  ["https://sourceforge.net/",
+   { curl: ["EXPLAINED", "REDIRECT", "OK"],
+     browser: ["EXPLAINED", "REDIRECT", "OK"] }],
+  ["https://www.sourceforge.net/",
+   { curl: ["EXPLAINED", "REDIRECT", "OK"],
+     browser: ["EXPLAINED", "REDIRECT", "OK"] }],
   ["https://downloads.sourceforge.net/",
-   ["EXPLAINED", "REDIRECT", "OK", "OTHER"]],
-  ["https://sourceforge.io/", ["EXPLAINED", "REDIRECT", "OK"]],
+   { curl: ["EXPLAINED", "REDIRECT", "OK", "OTHER"],
+     browser: ["EXPLAINED", "REDIRECT", "OK"] }],
+  ["https://sourceforge.io/",
+   { curl: ["EXPLAINED", "REDIRECT", "OK"],
+     browser: ["EXPLAINED", "REDIRECT", "OK"] }],
   ["https://stackoverflow.com/questions",
-   ["EXPLAINED", "REDIRECT", "OK"]],
-  ["https://codeberg.org/", ["EXPLAINED", "OK"]],
-  ["https://opendev.org/", ["EXPLAINED", "OK"]],
+   { curl: ["EXPLAINED", "REDIRECT", "OK"],
+     browser: ["EXPLAINED", "REDIRECT", "OK"] }],
+  ["https://codeberg.org/",
+   { curl: ["EXPLAINED", "OK"], browser: ["EXPLAINED", "OK"] }],
+  ["https://opendev.org/",
+   { curl: ["EXPLAINED", "OK"], browser: ["EXPLAINED", "OK"] }],
 ];
-// [target, reviewed RAW classes]: a RAW class listed here was already
-// reviewed and rejected for registration, so it no longer raises
-// NOTICE; any other RAW class still does.
+// [target, {axis: reviewed RAW classes}]: a RAW class listed for an
+// axis was already reviewed and rejected for registration on that
+// axis, so it no longer raises NOTICE there; the same class on the
+// other axis still does.
 const NEGATIVE = [
-  ["https://www.stackoverflow.com/questions", []], // 302 -> apex (covered)
+  ["https://www.stackoverflow.com/questions",
+   { curl: [], browser: [] }], // 302 -> apex both axes (covered)
   // q-0089: curl-UA nav draws RAW-CHALLENGE through the proxy, but the
   // identical split holds direct (PC home line + VM: curl UA 403
   // challenge, browser UA 200 real page both ways; fresh headless
   // Chrome stuck on the challenge direct AND proxied). No proxied-only
-  // differential, so registration was rejected and this stays a
-  // negative control with the reviewed class recorded.
-  ["https://www.phoronix.com/", ["RAW-CHALLENGE"]],
-  ["https://www.nytimes.com/", []],
+  // differential, so registration was rejected. The reviewed class is
+  // curl-axis only: browser-UA nav answers 200 through the proxy
+  // (q-0090 3/3), so a browser-axis RAW would be a new fact.
+  ["https://www.phoronix.com/",
+   { curl: ["RAW-CHALLENGE"], browser: [] }],
+  ["https://www.nytimes.com/", { curl: [], browser: [] }],
 ];
 const SANITY = ["https://example.com/"];
-// Must never come back EXPLAINED (1 round each).
+// Must never come back EXPLAINED (1 round per axis).
 const NEVER_EXPLAINED = [
   ["subresource", "https://sourceforge.net/"],
   ["subresource", "https://codeberg.org/"],
@@ -87,16 +140,35 @@ const NEVER_EXPLAINED = [
   ["nav", "https://keepass.sourceforge.io/"], // *.sourceforge.io
 ];
 
+const BROWSER_UA =
+  "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 const HEADERS = {
-  nav: ["-H", "Accept: text/html,application/xhtml+xml",
-        "-H", "Sec-Fetch-Dest: document",
-        "-H", "Sec-Fetch-Mode: navigate"],
-  subresource: ["-H", "Accept: */*", "-H", "Sec-Fetch-Dest: image"],
+  // Legacy baseline axis: unchanged from q-0087 so runs stay
+  // comparable with the pre-UA-axis record.
+  curl: {
+    nav: ["-H", "Accept: text/html,application/xhtml+xml",
+          "-H", "Sec-Fetch-Dest: document",
+          "-H", "Sec-Fetch-Mode: navigate"],
+    subresource: ["-H", "Accept: */*", "-H", "Sec-Fetch-Dest: image"],
+  },
+  // Browser-UA bundle (q-0088 nav shape + Sec-Fetch-User): the axis
+  // that draws the challenge class on UA-split hosts.
+  browser: {
+    nav: ["-A", BROWSER_UA,
+          "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "-H", "Sec-Fetch-Dest: document",
+          "-H", "Sec-Fetch-Mode: navigate",
+          "-H", "Sec-Fetch-Site: none",
+          "-H", "Sec-Fetch-User: ?1",
+          "-H", "Upgrade-Insecure-Requests: 1"],
+    subresource: ["-A", BROWSER_UA,
+                  "-H", "Accept: */*", "-H", "Sec-Fetch-Dest: image"],
+  },
 };
 
 const work = await mkdtemp(join(tmpdir(), "bp-probe-"));
 let seq = 0;
-async function fetchViaProxy(target, kind = "nav") {
+async function fetchViaProxy(target, kind, axis) {
   const url = BASE + "/proxy?__proxy_target__=" + encodeURIComponent(target);
   const headFile = join(work, "h" + seq), bodyFile = join(work, "b" + seq);
   seq++;
@@ -106,7 +178,7 @@ async function fetchViaProxy(target, kind = "nav") {
     execFile("curl",
       ["-s", "--compressed", "--max-time", "30", "--connect-timeout", "10",
        "-D", headFile, "-o", bodyFile, "-w", "%{http_code}",
-       ...HEADERS[kind], url],
+       ...HEADERS[axis][kind], url],
       (err, stdout) => resolve({ err, stdout: (stdout || "").trim() }));
   });
   let head = "", body = "";
@@ -157,11 +229,11 @@ function classify(r) {
 }
 
 const results = [];
-let alerts = 0, notices = 0, faults = 0, fetches = 0, network = 0;
-async function probe(kind, target, expected, rounds, fetchKind = "nav") {
+let fetches = 0, network = 0;
+async function probe(kind, target, axis, rounds, fetchKind = "nav") {
   const rs = [];
   for (let i = 0; i < rounds; i++) {
-    const r = await fetchViaProxy(target, fetchKind);
+    const r = await fetchViaProxy(target, fetchKind, axis);
     fetches++;
     const cls = classify(r);
     if (cls === "NETWORK") network++;
@@ -169,47 +241,92 @@ async function probe(kind, target, expected, rounds, fetchKind = "nav") {
               cfMitigated: r.cfMitigated, bytes: r.body.length,
               error: r.error });
   }
-  const classes = rs.map((x) => x.cls);
-  let verdict = "info";
-  if (kind === "registered") {
-    if (classes.some((c) => !expected.includes(c) && c !== "NETWORK"))
-      verdict = "ALERT";
-    else if (!classes.includes("EXPLAINED")) verdict = "DORMANT";
-  } else if (kind === "negative") {
-    if (classes.some((c) => c.startsWith("EXPLAINED"))) verdict = "ALERT";
-    else if (classes.some((c) => c.startsWith("RAW-") &&
-             !(expected || []).includes(c))) verdict = "NOTICE";
-  } else if (kind === "never-explained") {
-    if (classes.some((c) => c.startsWith("EXPLAINED"))) verdict = "ALERT";
-  } else if (kind === "sanity") {
-    if (classes.some((c) => c !== "OK")) verdict = "FAULT";
-  }
-  if (verdict === "ALERT") alerts++;
-  if (verdict === "NOTICE") notices++;
-  if (verdict === "FAULT") faults++;
-  results.push({ kind, target, fetchKind, verdict, rounds: rs });
-  if (!JSON_OUT) {
-    const summary = rs.map((x) =>
-      x.cls + "(" + (x.status || "ERR") + ")" +
-      (x.location ? "->" + x.location.slice(0, 70) : "")).join(" ");
-    console.log(verdict.padEnd(8) + kind.padEnd(16) +
-      (fetchKind === "nav" ? "" : fetchKind + " ") + target + "  " + summary);
-  }
+  const entry = { kind, target, ua: axis, fetchKind, verdict: "info",
+                  rounds: rs };
+  results.push(entry);
+  return entry;
 }
 
-for (const [target, expected] of REGISTERED)
-  await probe("registered", target, expected, ROUNDS);
+// Registered/negative: browser axis carries --rounds, curl axis is
+// the 1-round contrast (full --rounds when it is the only axis).
+const axisRounds = (axis) =>
+  AXES.length === 1 || axis === "browser" ? ROUNDS : 1;
+
+const registeredEntries = [];
+for (const [target, expected] of REGISTERED) {
+  const perAxis = [];
+  for (const axis of AXES)
+    perAxis.push({ axis, expected: expected[axis],
+                   entry: await probe("registered", target, axis,
+                                      axisRounds(axis)) });
+  registeredEntries.push(perAxis);
+}
 for (const [target, reviewed] of NEGATIVE)
-  await probe("negative", target, reviewed, ROUNDS);
+  for (const axis of AXES) {
+    const entry = await probe("negative", target, axis, axisRounds(axis));
+    const classes = entry.rounds.map((x) => x.cls);
+    if (classes.some((c) => c.startsWith("EXPLAINED")))
+      entry.verdict = "ALERT";
+    else if (classes.some((c) => c.startsWith("RAW-") &&
+             !reviewed[axis].includes(c))) entry.verdict = "NOTICE";
+  }
 for (const [fetchKind, target] of NEVER_EXPLAINED)
-  await probe("never-explained", target, null, 1, fetchKind);
-for (const target of SANITY) await probe("sanity", target, null, 1);
+  for (const axis of AXES) {
+    const entry = await probe("never-explained", target, axis, 1, fetchKind);
+    if (entry.rounds.some((x) => x.cls.startsWith("EXPLAINED")))
+      entry.verdict = "ALERT";
+  }
+for (const target of SANITY)
+  for (const axis of AXES) {
+    const entry = await probe("sanity", target, axis, 1);
+    if (entry.rounds.some((x) => x.cls !== "OK")) entry.verdict = "FAULT";
+  }
+
+// Registered verdicts aggregate across axes: ALERT if any axis drew
+// an unexpected class; DORMANT only if no axis drew EXPLAINED (a
+// curl-axis non-challenge draw next to a browser-axis EXPLAINED is
+// the known UA split, not dormancy).
+for (const perAxis of registeredEntries) {
+  let alert = false, explained = false;
+  for (const { expected, entry } of perAxis) {
+    const classes = entry.rounds.map((x) => x.cls);
+    if (classes.includes("EXPLAINED")) explained = true;
+    if (classes.some((c) => !expected.includes(c) && c !== "NETWORK"))
+      alert = true;
+    if (classes.includes("EXPLAINED") &&
+        classes.some((c) => c.startsWith("RAW-")))
+      entry.note = "intermittent";
+  }
+  const verdict = alert ? "ALERT" : explained ? "ok" : "DORMANT";
+  for (const { entry } of perAxis) entry.verdict = verdict;
+}
 await rm(work, { recursive: true, force: true });
 
+let alerts = 0, notices = 0, faults = 0;
+for (const entry of results) {
+  // Count a registered host once, not once per axis.
+  if (entry.kind === "registered" && entry.ua !== AXES[0]) continue;
+  if (entry.verdict === "ALERT") alerts++;
+  if (entry.verdict === "NOTICE") notices++;
+  if (entry.verdict === "FAULT") faults++;
+}
 if (fetches && network === fetches) faults++;
 const exit = faults ? 2 : alerts ? 1 : notices ? 3 : 0;
 if (JSON_OUT) console.log(JSON.stringify(
-  { base: BASE, rounds: ROUNDS, at: new Date().toISOString(),
+  { probeVersion: 2, base: BASE, rounds: ROUNDS, ua: AXES,
+    at: new Date().toISOString(),
     alerts, notices, faults, exit, results }, null, 2));
-else console.log(`\nalerts=${alerts} notices=${notices} faults=${faults} exit=${exit}`);
+else {
+  for (const entry of results) {
+    const summary = entry.rounds.map((x) =>
+      x.cls + "(" + (x.status || "ERR") + ")" +
+      (x.location ? "->" + x.location.slice(0, 70) : "")).join(" ");
+    console.log(entry.verdict.padEnd(8) + entry.kind.padEnd(16) +
+      entry.ua.padEnd(8) +
+      (entry.fetchKind === "nav" ? "" : entry.fetchKind + " ") +
+      entry.target + "  " + summary +
+      (entry.note ? "  [" + entry.note + "]" : ""));
+  }
+  console.log(`\nalerts=${alerts} notices=${notices} faults=${faults} exit=${exit}`);
+}
 process.exit(exit);
