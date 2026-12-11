@@ -111,6 +111,89 @@ function bpRetryTypeOk(ext, status, ctRaw) {
       return ct !== "";
   }
 }
+// Body sniff for adoption candidates (q-bunproxy-promo-0069). Census of
+// 16 real candidate dirs x 11 exts with nonexistent hashed names: the
+// only 200 catch-all was nodejs.org og (image/png for every ext), which
+// typeOk alone adopts for image exts incl. svg; no 0-byte 200, no
+// octet-stream error body, no same-ext js/css catch-all observed.
+// Sniff is therefore narrow: reject empty bodies, HTML/XML error heads
+// on text exts, JSON error objects, and binary exts whose magic bytes
+// belong to no member of their family (raster/font/container families
+// accept each other's magic -- CDNs negotiate formats). A same-family
+// placeholder (og PNG for a .png request) is indistinguishable by head
+// bytes and remains adopted; that cost is a wrong image, not a broken
+// script. Reads at most 512 bytes off a clone; the original stream
+// stays untouched for transform.
+async function bpRetryBodyOk(ext, res, method) {
+  if (method === "HEAD") return res.headers.get("Content-Length") !== "0";
+  if (!res.body) return false;
+  let head;
+  try {
+    const reader = res.clone().body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (total < 512) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.length;
+    }
+    try { await reader.cancel(); } catch {}
+    head = new Uint8Array(Math.min(total, 512));
+    let off = 0;
+    for (const c of chunks) {
+      const take = Math.min(c.length, head.length - off);
+      head.set(c.subarray(0, take), off);
+      off += take;
+      if (off >= head.length) break;
+    }
+  } catch { return false; }
+  if (head.length === 0) return false;
+  const ascii = (a, b) => String.fromCharCode(...head.subarray(a, b));
+  const magic = (...bytes) => bytes.every((b, i) => head[i] === b);
+  // First non-whitespace/BOM byte, for text-family checks.
+  let i = (head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf) ? 3 : 0;
+  while (i < head.length && (head[i] === 0x20 || head[i] === 0x09 || head[i] === 0x0a || head[i] === 0x0d)) i++;
+  const first = head[i];
+  switch (ext) {
+    case "js": case "mjs": case "css":
+      return first !== 0x3c; // "<": HTML/XML error wearing a script/style CT
+    case "json": case "map": {
+      if (!"{[\"0123456789tfn-".includes(String.fromCharCode(first))) return false;
+      const text = new TextDecoder().decode(head.subarray(i));
+      return !/^\{\s*"errors?"\s*:/.test(text);
+    }
+    case "svg": {
+      if (first !== 0x3c) return false;
+      const text = new TextDecoder().decode(head).toLowerCase();
+      return text.includes("<svg") || text.includes("<?xml") ||
+        text.includes("<!doctype") || text.includes("<!--");
+    }
+    case "wasm":
+      return magic(0x00, 0x61, 0x73, 0x6d);
+    case "png": case "jpg": case "jpeg": case "gif": case "webp":
+    case "avif": case "ico":
+      return magic(0x89, 0x50, 0x4e, 0x47) || magic(0xff, 0xd8) ||
+        ascii(0, 4) === "GIF8" || (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") ||
+        (ascii(4, 8) === "ftyp" && /^(avif|avis|mif1|mif2|heic|heix)$/.test(ascii(8, 12))) ||
+        magic(0x00, 0x00, 0x01, 0x00) || magic(0x00, 0x00, 0x02, 0x00) ||
+        ascii(0, 2) === "BM";
+    case "woff": case "woff2": case "ttf": case "otf":
+      return ["wOFF", "wOF2", "true", "OTTO", "ttcf"].includes(ascii(0, 4)) ||
+        magic(0x00, 0x01, 0x00, 0x00);
+    case "mp4": case "webm":
+      return ascii(4, 8) === "ftyp" || magic(0x1a, 0x45, 0xdf, 0xa3);
+    case "mp3": case "wav":
+      return ascii(0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) ||
+        ascii(0, 4) === "RIFF" || ascii(0, 4) === "OggS" || ascii(0, 4) === "fLaC";
+    case "glb":
+      return ascii(0, 4) === "glTF";
+    case "gltf":
+      return ascii(0, 4) === "glTF" || first === 0x7b;
+    default:
+      return first !== 0x3c;
+  }
+}
 var UrlManager = class {
   static {
     __name(this, "UrlManager");
@@ -2500,7 +2583,7 @@ var index_default = {
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
               const spaExt = (tu.pathname.match(/\.(css|js|mjs)$/i) || [])[1].toLowerCase();
-              if (bpRetryTypeOk(spaExt, retryRes.status, ct)) {
+              if (bpRetryTypeOk(spaExt, retryRes.status, ct) && await bpRetryBodyOk(spaExt, retryRes, req.method)) {
                 try { if (res.body) await res.body.cancel(); } catch {}
                 return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               }
@@ -2562,7 +2645,7 @@ var index_default = {
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
               const ext = rootAsset[2].toLowerCase();
-              const typeOk = bpRetryTypeOk(ext, retryRes.status, ct);
+              const typeOk = bpRetryTypeOk(ext, retryRes.status, ct) && await bpRetryBodyOk(ext, retryRes, req.method);
               if (typeOk) return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
