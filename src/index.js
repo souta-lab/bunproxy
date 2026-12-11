@@ -61,13 +61,14 @@ function bpAllBaseDirs(cookieHeader) {
 // adopted S3-style 403 application/xml error bodies and og catch-all
 // 200 image/png responses for .js requests, which cut the candidate
 // walk short before the correct dir (q-0066 rank10 boundary measured
-// unreachable). Adopt only 2xx, and require the Content-Type family
+// unreachable). Adopt only a plain 200 (204 empty / 206 partial would
+// also cut the walk short), and require the Content-Type family
 // to match the requested extension. js/css are strict (a dir serving
 // them as octet-stream/text-plain simply does not win the walk and
 // the original 404 stands); binary families keep octet-stream, which
 // CDNs commonly use for wasm/fonts/glb.
 function bpRetryTypeOk(ext, status, ctRaw) {
-  if (status < 200 || status >= 300) return false;
+  if (status !== 200) return false;
   const ct = (ctRaw || "").toLowerCase().split(";")[0].trim();
   if (ct === "text/html" || ct === "application/xhtml+xml") return false;
   switch (ext) {
