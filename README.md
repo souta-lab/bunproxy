@@ -48,3 +48,13 @@ bunx wrangler deploy --config wrangler.jsonc
 疎通確認は `node scripts/check-mirrors.mjs` です。
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/souta-lab/bunproxy)
+
+## 📜 ライセンス / License
+
+MIT License with Mirror Attribution Condition（[LICENSE](LICENSE)）。
+公開ミラーを立てる場合、フッターの公式リンク
+（https://bunproxy.s0u7a.f5.si/）と著作権表示の保持が必須で、外すと
+許諾が失効します。ミラー規約の詳細は [docs/MIRROR.md](docs/MIRROR.md)。
+
+Public mirrors must keep the footer link to the official site and the
+copyright attribution — that is a condition of the license, not a request.

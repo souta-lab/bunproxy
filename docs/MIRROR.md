@@ -45,7 +45,23 @@ or in the dashboard under Settings → Variables:
 Your name, owner and abuse contact appear in the footer of your mirror's
 landing page, so users and site owners know who runs it.
 
-## What is built in (please keep it)
+## Mirror rules (required by the license)
+
+Running a public mirror is licensed under the MIT License with Mirror
+Attribution Condition (see `LICENSE`). The link back is not a request —
+it is a license condition, and breaching it terminates your permission
+to use the software:
+
+- **Footer link to the official site and copyright attribution are
+  mandatory.** Your landing page footer must visibly keep the link to
+  https://bunproxy.s0u7a.f5.si/ and the © souta-lab attribution, as
+  shipped. Do not remove, hide, or obscure them.
+- **Canonical points to the official landing page** (per language).
+- **Proxied paths stay `noindex`** (`X-Robots-Tag` + robots disallow).
+- **No ad injection into proxied pages** (see `docs/ADS.md`). Ads may
+  only live in the landing-page slot or the optional interstitial.
+
+## What is built in (keep it)
 
 These defaults are what make the mirror network work as one service
 instead of scattered copies. They cost you nothing:
@@ -108,7 +124,7 @@ the same on every mirror.
 自分のドメインで BunProxy ミラーを立てる手順です。上の Deploy ボタン
 か `wrangler.example.jsonc` をコピーしてデプロイし、カスタムドメインを
 付けるだけです。`MIRROR_NAME` / `MIRROR_OWNER` / `MIRROR_CONTACT` で
-所有者と通報先を表示できます。canonical（本命LP向き）、プロキシ経路の
-noindex、フッターの公式リンク、レート制限は標準装備で、そのまま残して
-ください。公式ミラー一覧への掲載は `mirrors.json` への追加を Issue / PR
+所有者と通報先を表示できます。フッターの公式リンクと著作権表示は
+ライセンス条件で必須です（外すと許諾が失効します）。canonical（本命LP
+向き）、プロキシ経路の noindex、レート制限もそのまま残してください。公式ミラー一覧への掲載は `mirrors.json` への追加を Issue / PR
 で申請してください。

@@ -2645,7 +2645,7 @@ ${rows}
 <p>Anyone can run a BunProxy mirror on their own domain with one Cloudflare Workers deploy. Registered mirrors get listed here and receive traffic when other addresses are blocked. Setup takes a few minutes: see <a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">the mirror guide</a>.</p>
 <p>Languages: ${bpLangLinks(env, "en")}. Community mirrors declare their country and language in the registry, so this list can be filtered by region as it grows.</p>
 <p>Machine-readable list: <a href="/mirrors.json">/mirrors.json</a>. Health endpoint for every mirror: <code>/.well-known/bunproxy.json</code>.</p>
-<footer><p><a href="${m.official}/">BunProxy official</a> — free web proxy by <a href="https://github.com/souta-lab">@souta-lab</a>. More browser tools at <a href="https://s0u7a.net/en/tools">s0u7a.net tools</a>.</p></footer>
+<footer><p><a href="${m.official}/">BunProxy official</a> — free web proxy © <a href="https://github.com/souta-lab">souta-lab</a>. More browser tools at <a href="https://s0u7a.net/en/tools">s0u7a.net tools</a>.</p></footer>
 </body></html>`, { headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store" } });
 }
 function serveRobots(env, url) {
@@ -3082,7 +3082,7 @@ ${bpMirrorListItems()}
         </div>
 
         <footer>
-            <p><a href="${bpM.official}/">BunProxy official</a> — developed by <a href="https://github.com/souta-lab" target="_blank">@souta-lab</a> · <a href="https://github.com/souta-lab/bunproxy">BunProxy on GitHub</a> · <a href="${bpM.official}/mirrors">Mirrors</a></p>
+            <p><a href="${bpM.official}/">BunProxy official</a> — © <a href="https://github.com/souta-lab" target="_blank">souta-lab</a> · <a href="https://github.com/souta-lab/bunproxy">BunProxy on GitHub</a> · <a href="${bpM.official}/mirrors">Mirrors</a></p>
             <p>${bpLangLinks(env, bpL)}</p>
             <p>More free browser tools: <a href="https://s0u7a.net/en/tools/url-parser">URL parser</a> · <a href="https://s0u7a.net/en/tools/http-status">HTTP status codes</a> · <a href="https://s0u7a.net/en/tools">all tools at s0u7a.net</a></p>
             ${bpM.name || bpM.owner ? `<p>This mirror${bpM.name ? ` (${bpEscapeHtml(bpM.name)})` : ""} is operated by ${bpEscapeHtml(bpM.owner || "a community volunteer")}${bpM.contact ? ` — abuse contact: ${bpEscapeHtml(bpM.contact)}` : ""}.</p>` : ""}

@@ -1,4 +1,7 @@
-MIT License
+MIT License with Mirror Attribution Condition
+
+This is the MIT License with one additional condition (marked below).
+Everything else is the standard MIT text.
 
 Copyright (c) 2026 souta-lab
 
@@ -11,6 +14,19 @@ furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
+Additional condition — public mirrors must link back:
+If you operate a publicly accessible deployment (mirror) of the Software,
+in whole or in substantial part, the landing page of that deployment must
+visibly retain, in its footer, (a) a link to the official BunProxy site
+(https://bunproxy.s0u7a.f5.si/) and (b) the copyright attribution to
+souta-lab, substantially as shipped in the Software. Removing, hiding, or
+obscuring that link or attribution is a breach of this license.
+
+If you breach any condition of this license, the permission granted above
+terminates automatically, and you must stop using, copying, and operating
+the Software until the breach is cured and permission is reinstated by the
+copyright holder.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
