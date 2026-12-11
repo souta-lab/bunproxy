@@ -99,7 +99,8 @@ function bpIsChallengePath(pathname) {
 // answer 200 (census74/80: 61 hosts, codeberg the only exact match),
 // and opendev.org answers Worker egress with an Anubis deny page
 // (200 text/html, stable error code, no PoW; q-0076/78/79/80), and
-// sourceforge.net (+www/downloads, q-0085)/stackoverflow.com answer
+// sourceforge.net (+www/downloads, q-0085; sourceforge.io apex,
+// q-0086)/stackoverflow.com answer
 // proxied navigations with a Cloudflare challenge that cannot
 // complete through the proxy while direct navigations answer 200
 // (q-0083/q-0085 fresh-profile measurement; phoronix/nytimes
@@ -202,6 +203,7 @@ async function bpUpstreamDeniedPage(req, res, targetUrl) {
   if (tu.hostname === "sourceforge.net" ||
       tu.hostname === "www.sourceforge.net" ||
       tu.hostname === "downloads.sourceforge.net" ||
+      tu.hostname === "sourceforge.io" ||
       tu.hostname === "stackoverflow.com") {
     // Cloudflare managed challenge that cannot complete through the
     // proxy (q-0083, fresh-profile Brave: proxied navigation stuck
@@ -218,7 +220,16 @@ async function bpUpstreamDeniedPage(req, res, targetUrl) {
     // while fresh-profile Brave draws redirect to sourceforge.net
     // first and are covered by the apex entry -- registration here
     // only fires on an actual challenge response, so the redirect
-    // path is unchanged. www.stackoverflow.com only 302s to the
+    // path is unchanged. q-0086: sourceforge.io apex issues the
+    // same challenge for curl-class clients (nav 403 challenge,
+    // challenge script itself 403 through the proxy; direct 200,
+    // browser draws redirect to sourceforge.net and is covered by
+    // the apex entry). Only the apex is registered:
+    // *.sourceforge.io is a user-owned suffix (project subdomains
+    // redirect to their own sites; no browser differential), and
+    // *.dl.sourceforge.net mirrors never issue a challenge
+    // (unsigned URLs 301 to downloads, signed files 200 through),
+    // so neither is registered. www.stackoverflow.com only 302s to the
     // apex (curl 6/6, browser covered by apex entry) and stays
     // unregistered. Require the cf-mitigated
     // header AND the challenge-platform body marker (the
