@@ -5,9 +5,16 @@
 //
 // Usage: node scripts/deploy.mjs [extra wrangler args...]
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+// bunx may live in ~/.bun/bin without being on PATH (non-login shells).
+const bunxHome = join(homedir(), ".bun", "bin", "bunx");
+const bunx = existsSync(bunxHome) ? bunxHome : "bunx";
 
 const deploy = spawnSync(
-  "bunx",
+  bunx,
   ["wrangler", "deploy", "--config", "wrangler.jsonc", ...process.argv.slice(2)],
   { stdio: "inherit" },
 );
