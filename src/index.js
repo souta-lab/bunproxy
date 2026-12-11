@@ -56,6 +56,60 @@ function bpAllBaseDirs(cookieHeader) {
     .slice(0, 10)
     .map((e) => e.dir);
 }
+// Adoption gate for asset-recovery candidates (q-bunproxy-promo-0068).
+// The old gate (status !== 404 && non-HTML, type check for css only)
+// adopted S3-style 403 application/xml error bodies and og catch-all
+// 200 image/png responses for .js requests, which cut the candidate
+// walk short before the correct dir (q-0066 rank10 boundary measured
+// unreachable). Adopt only 2xx, and require the Content-Type family
+// to match the requested extension. js/css are strict (a dir serving
+// them as octet-stream/text-plain simply does not win the walk and
+// the original 404 stands); binary families keep octet-stream, which
+// CDNs commonly use for wasm/fonts/glb.
+function bpRetryTypeOk(ext, status, ctRaw) {
+  if (status < 200 || status >= 300) return false;
+  const ct = (ctRaw || "").toLowerCase().split(";")[0].trim();
+  if (ct === "text/html" || ct === "application/xhtml+xml") return false;
+  switch (ext) {
+    case "js":
+    case "mjs":
+      return /(?:java|ecma)script$/.test(ct);
+    case "css":
+      return ct === "text/css";
+    case "json":
+    case "map":
+      return ct === "application/json" || ct.endsWith("+json") || ct === "text/plain";
+    case "wasm":
+      return ct === "application/wasm" || ct === "application/octet-stream";
+    case "webp":
+    case "png":
+    case "jpg":
+    case "jpeg":
+    case "gif":
+    case "svg":
+    case "avif":
+    case "ico":
+      return ct.startsWith("image/");
+    case "woff":
+    case "woff2":
+    case "ttf":
+    case "otf":
+      return ct.startsWith("font/") || ct.startsWith("application/font") ||
+        ct === "application/octet-stream" || ct === "application/x-font-ttf";
+    case "mp4":
+    case "webm":
+      return ct.startsWith("video/") || ct === "application/octet-stream";
+    case "mp3":
+    case "wav":
+      return ct.startsWith("audio/") || ct === "application/octet-stream";
+    case "glb":
+    case "gltf":
+      return ct.startsWith("model/") || ct === "application/octet-stream" ||
+        ct === "application/json";
+    default:
+      return ct !== "";
+  }
+}
 var UrlManager = class {
   static {
     __name(this, "UrlManager");
@@ -2444,7 +2498,8 @@ var index_default = {
                 redirect: "manual"
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
-              if (retryRes.status === 200 && !ct.includes("text/html")) {
+              const spaExt = (tu.pathname.match(/\.(css|js|mjs)$/i) || [])[1].toLowerCase();
+              if (bpRetryTypeOk(spaExt, retryRes.status, ct)) {
                 try { if (res.body) await res.body.cancel(); } catch {}
                 return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               }
@@ -2506,8 +2561,7 @@ var index_default = {
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
               const ext = rootAsset[2].toLowerCase();
-              const typeOk = retryRes.status !== 404 && !ct.includes("text/html") &&
-                (ext !== "css" || ct.includes("text/css"));
+              const typeOk = bpRetryTypeOk(ext, retryRes.status, ct);
               if (typeOk) return ContentRewriter.transform(retryRes, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
