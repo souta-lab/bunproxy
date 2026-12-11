@@ -6,7 +6,8 @@
 // recomputed algorithm: any hash change must visit this file.
 // Run: node test/pure-helpers.test.mjs
 import { loadWorkerFns } from "./_grab.mjs";
-const { src, bpPathHash, bpDirFromBValue, bpAllBaseDirs, bpIsChallengePath } = loadWorkerFns();
+const { src, bpPathHash, bpDirFromBValue, bpAllBaseDirs, bpIsChallengePath,
+  bpIsTagHost, bpIsGatewayPath, bpAssetRootDirs } = loadWorkerFns();
 
 let pass = 0, total = 0;
 function eq(name, got, exp) {
@@ -95,6 +96,44 @@ for (const p of ["/.within.website/x", "/.internal/x", "/cdn-cgi/challenge-platf
 for (const p of ["/.within.website", "/.internal", "/cdn-cgi/challenge-platform",
   "/foo/.internal/x", "/.within.website.evil/x", "/.INTERNAL/x", "/app/"])
   eq(`not challenge ${p}`, bpIsChallengePath(p), false);
+
+// --- bpIsTagHost: asset-dir learning denylist (q-0105) ---
+for (const h of ["www.googletagmanager.com", "googletagmanager.com",
+  "www.google-analytics.com", "lptag.liveperson.net", "lpcdn.lpsnmedia.net",
+  "googleads.g.doubleclick.net", "connect.facebook.net", "static.hotjar.com"])
+  eq(`tag host ${h}`, bpIsTagHost(h), true);
+for (const h of ["github.githubassets.com", "www.united.com",
+  "googletagmanager.com.evil.example", "notgoogletagmanager.com",
+  "liveperson.net.evil.example", ""])
+  eq(`not tag host ${h}`, bpIsTagHost(h), false);
+// Client DOM-learn mirror regex must carry the same host list.
+eq("client tag-host mirror present in src",
+  src.includes("googletagmanager\\\\.com|google-analytics\\\\.com"), true);
+
+// --- bpIsGatewayPath: own tag-gateway collect/tag (q-0105) ---
+for (const p of ["/k7x2/ga/g/c", "/k7x2/gtag/js", "/abc/ga/g/c"])
+  eq(`gateway ${p}`, bpIsGatewayPath(p), true);
+for (const p of ["/ga/g/c", "/k7x2/ga/g/c/extra", "/foo/bar/ga/g/c",
+  "/3490.7135ccbcad5bb8235231.chunk.js", "/k7x2/gtag/js/extra", "/"])
+  eq(`not gateway ${p}`, bpIsGatewayPath(p), false);
+eq("client gateway mirror present in src",
+  src.includes("ga\\\\/g\\\\/c|gtag\\\\/js"), true);
+
+// --- bpAssetRootDirs: 404 retry origin roots (q-0105) ---
+eq("referer page root first, then target root",
+  bpAssetRootDirs("https://www.united.com/", "https://www.googletagmanager.com",
+    "https://www.united.com/", true),
+  ["https://www.united.com/", "https://www.googletagmanager.com/"]);
+eq("bp_page root only when hashed",
+  bpAssetRootDirs("", "https://cdn.example", "https://page.example/app/", true),
+  ["https://cdn.example/", "https://page.example/"]);
+eq("bp_page root withheld when not hashed",
+  bpAssetRootDirs("", "https://cdn.example", "https://page.example/app/", false),
+  ["https://cdn.example/"]);
+eq("deduped, invalid skipped",
+  bpAssetRootDirs("https://a.example/x", "https://a.example", "not a url", true),
+  ["https://a.example/"]);
+eq("all empty", bpAssetRootDirs("", "", "", true), []);
 
 console.log(pass + "/" + total);
 if (pass !== total) process.exit(1);

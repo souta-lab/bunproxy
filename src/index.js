@@ -92,6 +92,66 @@ function bpIsChallengePath(pathname) {
     pathname.startsWith("/.internal/") ||
     pathname.startsWith("/cdn-cgi/challenge-platform/");
 }
+// Tag/analytics/chat hosts never own a page's lazy chunks, so their
+// directories must never be learned as the asset dir
+// (q-bunproxy-promo-0105): united.com's chunks live at the page
+// origin root, but dynamically injected gtm/liveperson scripts
+// overwrote bp_base (JS/CSS response learning) and won the client
+// DOM-learn vote, so every root chunk was re-rooted under
+// googletagmanager.com/gtag/, lptag.liveperson.net/tag/ or
+// lpcdn.lpsnmedia.net/... and 404d -- the SPA never rendered
+// (q-0102 correction, headless CDP). Suffix match; applied at all
+// three learning points (HTML seed, JS/CSS bp_base, client DOM
+// learn -- the client copy is an inline regex mirror in proxify).
+// A denylist miss is non-fatal: the 404 retry root candidates
+// below still rescue hashed chunks.
+function bpIsTagHost(hostname) {
+  return /(^|\.)(googletagmanager\.com|google-analytics\.com|googlesyndication\.com|doubleclick\.net|liveperson\.net|lpsnmedia\.net|facebook\.net|hotjar\.com)$/.test(hostname || "");
+}
+// First-party tag-gateway paths on the proxy origin itself
+// (q-bunproxy-promo-0105): when the proxy zone runs Cloudflare Tag
+// Gateway, the operator's own GA tag is injected into proxied
+// pages too and its collect fires same-origin relative
+// (/<seg>/ga/g/c). Client proxify must not remap that onto the
+// target origin (measured target.com/<seg>/ga/g/c 404, own
+// measurement lost, tid leaked to the target), and the Worker
+// answers a bare collect 204 when the gateway did not intercept
+// it at the edge (same shape as the /cdn-cgi/rum guard). An
+// explicit __proxy_target__ to a target's own gateway path still
+// forwards -- only the bare same-origin form is exempt. Tradeoff:
+// a target whose own collect is same-origin relative (rare;
+// first-party transport_url is normally absolute) loses that
+// measurement instead of the operator's.
+function bpIsGatewayPath(pathname) {
+  return /^\/[^/]+\/(ga\/g\/c|gtag\/js)$/.test(pathname || "");
+}
+// Origin-root candidates for the asset 404 retry
+// (q-bunproxy-promo-0105): a chunk client-proxify already
+// re-rooted under a poisoned assetDir arrives with a wrong target
+// origin, and the Referer target's directory is the page root --
+// which the retry used to exclude -- so nobody ever tried the
+// page origin root where united.com chunks actually live.
+// Referer target origin first (script-element chunk loads carry
+// the document as Referer), then the target's own origin root
+// (assetDir was a wrong subdir of the right origin), then --
+// hashed basenames only, bp_page can be another tab's page --
+// the bp_page origin root. Ordering against the learned-dir
+// candidates is the caller's: hashed names are fingerprints and
+// go first; generic names (main.js) could collide with a
+// different root file, so they go after the learned dirs.
+function bpAssetRootDirs(refTarget, targetOrigin, bpPage, hashed) {
+  const dirs = [];
+  const add = (u) => {
+    try {
+      const d = new URL(u).origin + "/";
+      if (!dirs.includes(d)) dirs.push(d);
+    } catch {}
+  };
+  if (refTarget) add(refTarget);
+  if (targetOrigin) add(targetOrigin);
+  if (hashed && bpPage) add(bpPage);
+  return dirs;
+}
 // Upstream refusal explanation (q-bunproxy-promo-0077, generalized to
 // a host table in q-0080): only hosts with measured differential
 // evidence are registered -- codeberg.org answers every Worker-egress
@@ -1462,7 +1522,12 @@ var ContentRewriter = class {
         const dir = new URL(".", targetUrl).href;
         // Skip root dirs and file-like segments (CF beacon serves
         // .../beacon.min.js/v<hash>, whose "directory" poisoned bp_base).
-        if (new URL(dir).pathname === "/" || /\.(js|css|mjs)\//.test(new URL(dir).pathname)) return out;
+        // Skip tag/analytics/chat hosts too (q-bunproxy-promo-0105):
+        // an injected gtm.js response overwriting bp_base with
+        // googletagmanager.com/gtag/ re-rooted united.com's root
+        // chunks there and 404d the whole SPA.
+        if (new URL(dir).pathname === "/" || /\.(js|css|mjs)\//.test(new URL(dir).pathname) ||
+            bpIsTagHost(new URL(dir).hostname)) return out;
         const headers = new Headers(out.headers);
         headers.append("Set-Cookie", `bp_base=${encodeURIComponent(dir)}; Path=/; SameSite=Lax`);
         return new Response(out.body, { status: out.status, headers });
@@ -1505,7 +1570,10 @@ var ContentRewriter = class {
         try {
           const dir = new URL(".", m[0]).href;
           const dp = new URL(dir).pathname;
-          if (dp === "/" || /\.(js|css|mjs)\//.test(dp)) continue;
+          // Tag/analytics/chat dirs are never the bundle dir
+          // (q-bunproxy-promo-0105); seeding one poisons bp_b.
+          if (dp === "/" || /\.(js|css|mjs)\//.test(dp) ||
+              bpIsTagHost(new URL(dir).hostname)) continue;
           dirCounts.set(dir, (dirCounts.get(dir) || 0) + 1);
         } catch {}
       }
@@ -2254,6 +2322,15 @@ var CLIENT_SCRIPT = `
         try {
             const selfU = new URL(url, window.location.href);
             if (selfU.origin === window.location.origin && selfU.pathname === "/s_override.js") return input;
+            // The proxy zone's own tag-gateway paths (mirror of worker
+            // bpIsGatewayPath, q-bunproxy-promo-0105): the operator's
+            // GA tag injected into proxied pages collects same-origin
+            // relative (/<seg>/ga/g/c); remapping it onto the target
+            // origin 404d on the target and leaked the tid there.
+            // Bare same-origin form only -- an absolute target-origin
+            // gateway URL still wraps below.
+            if (selfU.origin === window.location.origin &&
+                /^\\/[^/]+\\/(ga\\/g\\/c|gtag\\/js)$/.test(selfU.pathname)) return input;
         } catch(e) {}
         try {
             const base = new URL(currentTarget);
@@ -2308,7 +2385,13 @@ var CLIENT_SCRIPT = `
                                 if (!/\\.(js|css|mjs)(\\?|$)/.test(t)) continue;
                                 const dir = new URL(".", t).href;
                                 const dp = new URL(dir).pathname;
-                                if (dp === "/" || /\\.(js|css|mjs)\\//.test(dp)) continue;
+                                // Tag/analytics/chat dirs never own lazy
+                                // chunks (mirror of worker bpIsTagHost,
+                                // q-bunproxy-promo-0105): injected gtm/
+                                // liveperson scripts winning this vote
+                                // re-rooted united.com root chunks there.
+                                if (dp === "/" || /\\.(js|css|mjs)\\//.test(dp) ||
+                                    /(^|\\.)(googletagmanager\\.com|google-analytics\\.com|googlesyndication\\.com|doubleclick\\.net|liveperson\\.net|lpsnmedia\\.net|facebook\\.net|hotjar\\.com)$/.test(new URL(dir).hostname)) continue;
                                 counts[dir] = (counts[dir] || 0) + 1;
                             }
                             let best = "", bestN = 0;
@@ -3707,6 +3790,19 @@ var index_default = {
     // whose icon links were dropped/rewritten; answer 204 instead of a
     // proxy-target 400 (measured 2026-12-10 q-bunproxy-promo-0029).
     if (url.pathname === "/favicon.ico") return new Response(null, { status: 204 });
+    // Bare tag-gateway collect on the proxy origin
+    // (q-bunproxy-promo-0105): the zone's own GA tag injected into
+    // proxied pages collects same-origin relative; the gateway
+    // normally intercepts at the edge before this Worker, so
+    // reaching here means no gateway -- answer 204 instead of
+    // letting resolveTarget's Referer recovery forward the
+    // operator's collect (tid included) to the target origin,
+    // where it 404d. Explicit __proxy_target__ forms still
+    // forward (a target's own first-party gateway).
+    if (!url.searchParams.get(CONFIG.PARAM_TARGET) &&
+        !url.searchParams.get(CONFIG.PARAM_FALLBACK) &&
+        bpIsGatewayPath(url.pathname))
+      return new Response(null, { status: 204 });
     if (url.pathname === CONFIG.PATH_SCRIPT) return serveOverride(req);
     let targetUrl = UrlManager.resolveTarget(url, req);
     // Top-level document = the only response allowed to name bp_page /
@@ -3990,9 +4086,10 @@ var index_default = {
             ? assetMatch : null;
           if (rootAsset) {
             const candDirs = [];
+            let refTarget = "";
             try {
               const ref = new URL(req.headers.get("Referer") || "");
-              const refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK);
+              refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK) || "";
               if (refTarget) {
                 const d = new URL(".", refTarget).href;
                 if (new URL(d).pathname !== "/") candDirs.push(d);
@@ -4015,6 +4112,26 @@ var index_default = {
             if (hashedBase)
               for (const dir of bpAllBaseDirs(req.headers.get("Cookie") || ""))
                 if (!candDirs.includes(dir)) candDirs.push(dir);
+            // Origin-root candidates (q-bunproxy-promo-0105): the
+            // chunk may already be re-rooted under a poisoned
+            // assetDir (united.com root chunks sent to
+            // googletagmanager.com/gtag/ etc.), in which case the
+            // target origin itself is wrong and the Referer
+            // target's directory -- the page root -- was excluded
+            // above, so the real home was never probed. Hashed
+            // basenames are fingerprints: roots go first. Generic
+            // names could collide with a different root file, so
+            // roots go after the learned dirs. Adoption still
+            // requires the type/body gates below.
+            let bpPage = "";
+            try {
+              const pm = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)bp_page=([^;]+)/);
+              if (pm) bpPage = decodeURIComponent(pm[1]);
+            } catch {}
+            const rootDirs = bpAssetRootDirs(refTarget, tu.origin, bpPage, hashedBase)
+              .filter((d) => !candDirs.includes(d));
+            if (hashedBase) candDirs.unshift(...rootDirs);
+            else candDirs.push(...rootDirs);
             const baseName = tu.pathname.slice(tu.pathname.lastIndexOf("/") + 1);
             const walkExt = rootAsset[2].toLowerCase();
             // HEAD text rescue fetches GET so body sniff + canary can
