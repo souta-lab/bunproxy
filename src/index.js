@@ -56,6 +56,86 @@ function bpAllBaseDirs(cookieHeader) {
     .slice(0, 10)
     .map((e) => e.dir);
 }
+
+// Navigation cookie bridge (q-bunproxy-promo-0078): upstream cookies
+// used to live only in the client localStorage jar, sent on fetch/XHR
+// via X-Proxy-Cookie. Top-level navigations carried none of them, so
+// Anubis/go-away PoW gates (pass-challenge is a navigation) saw no
+// challenge cookie and errored/looped on every forge (q-0076 fresh
+// profile: 0 passed). Mirror every upstream Set-Cookie as a real
+// proxy-origin cookie bp_c_<originHash>_<b64url(name)> (Domain
+// stripped, Path=/, SameSite=Lax so navigations carry it; Max-Age/
+// Expires/HttpOnly preserved, Secure added) and, on the way back,
+// forward only the target origin's bridge cookies upstream under
+// their original names. The jar path stays for fetch/XHR; bridge
+// wins on name clash (it also captures redirect/navigation
+// Set-Cookie the jar never sees). Oversized values (>3800B encoded,
+// near the per-cookie browser cap) are not bridged; the jar still
+// carries them for fetch/XHR.
+function bpIsChallengePath(pathname) {
+  return pathname.startsWith("/.within.website/") ||
+    pathname.startsWith("/.internal/") ||
+    pathname.startsWith("/cdn-cgi/challenge-platform/");
+}
+function bpB64UrlEncode(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function bpB64UrlDecode(str) {
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+function bpBridgeSetCookies(rawCookies, targetUrl) {
+  const out = [];
+  let origin;
+  try { origin = new URL(targetUrl).origin; } catch { return out; }
+  const prefix = "bp_c_" + bpPathHash(origin) + "_";
+  for (const raw of rawCookies || []) {
+    const semi = raw.indexOf(";");
+    const pair = (semi >= 0 ? raw.slice(0, semi) : raw).trim();
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name || name.startsWith("bp_")) continue;
+    const attrs = semi >= 0 ? raw.slice(semi + 1) : "";
+    const encoded = encodeURIComponent(value);
+    if (encoded.length > 3800) continue;
+    let cookie = prefix + bpB64UrlEncode(name) + "=" + encoded +
+      "; Path=/; SameSite=Lax; Secure";
+    const maxAge = attrs.match(/(?:^|;)\s*max-age\s*=\s*(-?\d+)/i);
+    const expires = attrs.match(/(?:^|;)\s*expires\s*=\s*([^;]+)/i);
+    if (maxAge) cookie += "; Max-Age=" + Math.min(Number(maxAge[1]), 34560000);
+    else if (expires && !Number.isNaN(Date.parse(expires[1]))) cookie += "; Expires=" + expires[1].trim();
+    if (/(?:^|;)\s*httponly(?:\s*;|\s*$)/i.test(attrs)) cookie += "; HttpOnly";
+    out.push(cookie);
+  }
+  return out;
+}
+// Upstream Cookie header from real proxy-origin cookies: bridge
+// cookies for the target origin (decoded to original names) plus
+// non-internal cookies page JS set via document.cookie (legacy
+// passthrough). Internal bp_* cookies never go upstream.
+function bpRealCookiePairs(cookieHeader, targetUrl) {
+  const bridge = new Map(), plain = new Map();
+  let prefix = null;
+  try { prefix = "bp_c_" + bpPathHash(new URL(targetUrl).origin) + "_"; } catch {}
+  for (const part of (cookieHeader || "").split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (prefix && name.startsWith(prefix)) {
+      try { bridge.set(bpB64UrlDecode(name.slice(prefix.length)), decodeURIComponent(value)); } catch {}
+    } else if (!name.startsWith("bp_")) {
+      if (!plain.has(name)) plain.set(name, value);
+    }
+  }
+  return { bridge, plain };
+}
 // Adoption gate for asset-recovery candidates (q-bunproxy-promo-0068).
 // The old gate (status !== 404 && non-HTML, type check for css only)
 // adopted S3-style 403 application/xml error bodies and og catch-all
@@ -572,10 +652,26 @@ var UrlManager = class {
       // Non-navigation asset requests keep the Referer/bp_base
       // recovery below, so chunk resolution cannot be hijacked by a
       // stale bp_page from another tab.
+      // Challenge-path origin (q-bunproxy-promo-0078): Anubis
+      // pass-challenge etc. escape /proxy form as bare
+      // /.within.website/... navigations. The bp_p_<pathname hash>
+      // cookie is Path-scoped and first-forge-wins, so a second
+      // forge's pass-challenge was misdelivered to the first forge's
+      // Anubis instance (q-0076: error pages all named framagit).
+      // For challenge paths the Referer's embedded target origin
+      // wins and bp_p is never consulted; bp_page (updated by the
+      // challenge page itself) is the fallback below.
+      if (bpIsChallengePath(reqUrl.pathname)) {
+        try {
+          const ref = new URL(request.headers.get("Referer") || "");
+          const refTarget = ref.searchParams.get(CONFIG.PARAM_TARGET) || ref.searchParams.get(CONFIG.PARAM_FALLBACK);
+          if (refTarget) return new URL(refTarget).origin + reqUrl.pathname + reqUrl.search;
+        } catch {}
+      }
       try {
         const isNavReq = request.headers.get("Sec-Fetch-Dest") === "document" ||
           request.headers.get("Sec-Fetch-Mode") === "navigate";
-        if (isNavReq) {
+        if (isNavReq && !bpIsChallengePath(reqUrl.pathname)) {
           const cookieHeader = request.headers.get("Cookie") || "";
           const pathCookie = "bp_p_" + bpPathHash(reqUrl.pathname) + "=";
           const at = cookieHeader.indexOf(pathCookie);
@@ -774,9 +870,24 @@ var HeaderManager = class {
       }
     } catch {}
     const proxyCookies = cleaned.get(CONFIG.HEADER_REQ_COOKIE);
-    if (proxyCookies) {
-      cleaned.set("Cookie", proxyCookies);
-      cleaned.delete(CONFIG.HEADER_REQ_COOKIE);
+    cleaned.delete(CONFIG.HEADER_REQ_COOKIE);
+    // Cookie merge (q-bunproxy-promo-0078): jar cookies
+    // (X-Proxy-Cookie) + real proxy-origin cookies decoded by
+    // bpRealCookiePairs (bridge for this origin wins on clash;
+    // document.cookie passthrough fills gaps). Internal bp_*
+    // cookies are stripped -- they used to leak upstream raw.
+    {
+      const merged = new Map();
+      for (const part of (proxyCookies || "").split(";")) {
+        const eq = part.indexOf("=");
+        if (eq <= 0) continue;
+        merged.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+      }
+      const real = bpRealCookiePairs(cleaned.get("Cookie") || "", targetUrl);
+      for (const [n, v] of real.plain) if (!merged.has(n)) merged.set(n, v);
+      for (const [n, v] of real.bridge) merged.set(n, v);
+      if (merged.size) cleaned.set("Cookie", [...merged].map(([n, v]) => n + "=" + v).join("; "));
+      else cleaned.delete("Cookie");
     }
     const origin = new URL(targetUrl).origin;
     cleaned.set("Origin", origin);
@@ -841,7 +952,7 @@ var HeaderManager = class {
   // "asset" (rewritten JS/CSS: keep browser caching for hashed immutable
   // assets but never shared/edge caching, which strips the bp_base
   // Set-Cookie on hit, q-0037), or undefined (untransformed passthrough).
-  static prepareResponse(headers, status, cacheClass, bpv) {
+  static prepareResponse(headers, status, cacheClass, bpv, targetUrl) {
     const cleaned = new Headers(headers);
     const initCookies = [];
     CONFIG.BLOCKED_RES_HEADERS.forEach((h) => cleaned.delete(h));
@@ -855,6 +966,7 @@ var HeaderManager = class {
       initCookies.push(...rawCookies);
       cleaned.set(CONFIG.HEADER_RES_COOKIE, JSON.stringify(rawCookies));
       cleaned.append("Access-Control-Expose-Headers", CONFIG.HEADER_RES_COOKIE);
+      if (targetUrl) for (const c of bpBridgeSetCookies(rawCookies, targetUrl)) cleaned.append("Set-Cookie", c);
     }
     if (cacheClass) {
       // The rewritten body is not the upstream body; its validators and
@@ -993,7 +1105,7 @@ var ContentRewriter = class {
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("Location");
       if (location) {
-        const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "no-store");
+        const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "no-store", null, targetUrl);
         headers.set("Location", UrlManager.proxify(location, targetUrl));
         return new Response(res.body, { status: res.status, headers });
       }
@@ -1010,7 +1122,7 @@ var ContentRewriter = class {
         rwIcons(manifest.icons); rwIcons(manifest.screenshots);
         if (Array.isArray(manifest.shortcuts)) for (const sc of manifest.shortcuts) rwIcons(sc && sc.icons);
         for (const k of ["start_url", "scope"]) if (typeof manifest[k] === "string") manifest[k] = UrlManager.proxify(manifest[k], targetUrl);
-        const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "no-store");
+        const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "no-store", null, targetUrl);
         headers.set("Content-Type", "application/manifest+json");
         return new Response(JSON.stringify(manifest), { status: res.status, headers });
       } catch { /* fall through to passthrough */ }
@@ -1026,7 +1138,7 @@ var ContentRewriter = class {
       // Sec-Fetch-Dest script/worker and still get the rewrite; an
       // empty dest means the page reads the bytes itself, so serve
       // them untouched.
-      const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+      const { headers } = HeaderManager.prepareResponse(res.headers, res.status, null, null, targetUrl);
       return new Response(res.body, { status: res.status, headers });
     } else if (contentType.includes("text/css") || contentType.includes("javascript") || contentType.includes("x-javascript")) {
       const out = contentType.includes("text/css") ? await this.rewriteCss(res, targetUrl, bpv) : await this.rewriteJs(res, targetUrl, bpv);
@@ -1045,11 +1157,11 @@ var ContentRewriter = class {
         return new Response(out.body, { status: out.status, headers });
       } catch { return out; }
     }
-    const { headers } = HeaderManager.prepareResponse(res.headers, res.status);
+    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, null, null, targetUrl);
     return new Response(res.body, { status: res.status, headers });
   }
   static async rewriteHtml(res, targetUrl, isTopDoc = false) {
-    const { headers, initCookies } = HeaderManager.prepareResponse(res.headers, res.status, "no-store");
+    const { headers, initCookies } = HeaderManager.prepareResponse(res.headers, res.status, "no-store", null, targetUrl);
     // Block direct script/connect leaks that rewriting cannot reach, notably
     // the Cloudflare Web Analytics beacon auto-injected by the edge AFTER
     // this Worker responds (static.cloudflareinsights.com, measured direct
@@ -1106,7 +1218,7 @@ var ContentRewriter = class {
       if (isTopDoc) {
         headers.append("Set-Cookie", `bp_page=${encodeURIComponent(targetUrl)}; Path=/; SameSite=Lax`);
         const pageUrl = new URL(targetUrl);
-        if (pageUrl.pathname !== "/" && pageUrl.pathname.length <= 512 &&
+        if (pageUrl.pathname !== "/" && !bpIsChallengePath(pageUrl.pathname) && pageUrl.pathname.length <= 512 &&
             !/[;,\s]/.test(pageUrl.pathname))
           headers.append("Set-Cookie", `bp_p_${bpPathHash(pageUrl.pathname)}=${encodeURIComponent(pageUrl.origin)}; Path=${pageUrl.pathname}; SameSite=Lax`);
       }
@@ -1307,7 +1419,7 @@ var ContentRewriter = class {
         // against the page origin (q-bunproxy-promo-0059, vscode seti).
         return `url("${UrlManager.proxify(url.replace(/\\(.)/g, "$1"), targetUrl)}")`;
       });
-    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv);
+    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv, targetUrl);
     return new Response(rewritten, { status: res.status, headers });
   }
   static async rewriteJs(res, targetUrl, bpv) {
@@ -1346,7 +1458,7 @@ var ContentRewriter = class {
     // absolute, which the page/worker guards then proxify.
     rewritten = rewritten.replace(/(?<![\w$.])import\.meta\.url(?![\w$])/g, JSON.stringify(targetUrl));
     rewritten = workerBootScript(rewriteVersion()) + rewritten;
-    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv);
+    const { headers } = HeaderManager.prepareResponse(res.headers, res.status, "asset", bpv, targetUrl);
     headers.set("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob: data:; connect-src 'self' blob: data:; img-src 'self' data: blob:");
     return new Response(rewritten, { status: res.status, headers });
   }
@@ -1426,6 +1538,7 @@ var CLIENT_SCRIPT = `
             const p = window.location.pathname;
             if (p === "/" || p === CFG.PROXY_PATH || p.startsWith(CFG.PROXY_PATH + "/")) return;
             if (p.length > 512 || p.indexOf(";") >= 0 || p.indexOf(",") >= 0 || p.indexOf(" ") >= 0) return;
+            if (p.indexOf("/.within.website/") === 0 || p.indexOf("/.internal/") === 0) return;
             document.cookie = "bp_p_" + bpPathHash(p) + "=" +
                 encodeURIComponent(new URL(currentTarget).origin) + "; Path=" + p + "; SameSite=Lax";
         } catch(e) {}
