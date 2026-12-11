@@ -1241,6 +1241,32 @@ var ContentRewriter = class {
           headers.append("Set-Cookie", `bp_p_${bpPathHash(pageUrl.pathname)}=${encodeURIComponent(pageUrl.origin)}; Path=${pageUrl.pathname}; SameSite=Lax`);
       }
     } catch {}
+    // Boot scripts (s_override + initial cookies + original-name
+    // mirror, q-bunproxy-promo-0078). Normally prepended into <head>;
+    // headless pages (salsa /.internal/challenge.html has no <head>
+    // at all, so the head handler never fired and neither s_override
+    // nor the pow_challenge mirror reached the page) get them
+    // string-injected at the transform below.
+    const bootScripts = (() => {
+      const cookieData = JSON.stringify(initCookies);
+      const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=${overrideVersion()}&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
+      const mirror = [];
+      for (const raw of initCookies) {
+        if (/(?:^|;)\s*httponly(?:\s*;|\s*$)/i.test(raw)) continue;
+        const pair = raw.split(";")[0];
+        const eq = pair.indexOf("=");
+        if (eq <= 0) continue;
+        const n = pair.slice(0, eq).trim(), v = pair.slice(eq + 1).trim();
+        if (!n || n.startsWith("bp_") || /[;\s\u0000-\u001f\u007f]/.test(n + v)) continue;
+        const dead = /(?:^|;)\s*max-age\s*=\s*0*(?:;|$)/i.test(raw);
+        mirror.push([n, dead ? "" : v, dead]);
+      }
+      const mirrorJs = mirror.length
+        ? `<script>try{${JSON.stringify(mirror)}.forEach(function(c){document.cookie=c[0]+"="+c[1]+"; Path=/; SameSite=Lax"+(c[2]?"; Max-Age=0":"")})}catch(e){}<\/script>`
+        : "";
+      return `<script src="${scriptSrc}"><\/script>` +
+        `<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>` + mirrorJs;
+    })();
     let rewriter = new HTMLRewriter();
     rewriter.on("meta", {
       element(el) {
@@ -1397,34 +1423,7 @@ var ContentRewriter = class {
       }
     });
     rewriter.on("head", {
-      element(el) {
-        const cookieData = JSON.stringify(initCookies);
-        const scriptSrc = `${CONFIG.PATH_SCRIPT}?v=${overrideVersion()}&${CONFIG.PARAM_TARGET}=${encodeURIComponent(targetUrl)}`;
-        // Mirror non-HttpOnly initial cookies under their original
-        // names (q-bunproxy-promo-0078): some PoW gates read the
-        // challenge cookie from document.cookie (salsa pow_challenge,
-        // measured "No challenge cookie found" with only the renamed
-        // bp_c_* bridge cookie present). Server-side forwarding still
-        // keys off the origin-scoped bridge; this mirror is only for
-        // page JS, last site wins on name clash. HttpOnly cookies are
-        // never mirrored.
-        const mirror = [];
-        for (const raw of initCookies) {
-          if (/(?:^|;)\s*httponly(?:\s*;|\s*$)/i.test(raw)) continue;
-          const pair = raw.split(";")[0];
-          const eq = pair.indexOf("=");
-          if (eq <= 0) continue;
-          const n = pair.slice(0, eq).trim(), v = pair.slice(eq + 1).trim();
-          if (!n || n.startsWith("bp_") || /[;\s\u0000-\u001f\u007f]/.test(n + v)) continue;
-          const dead = /(?:^|;)\s*max-age\s*=\s*0*(?:;|$)/i.test(raw);
-          mirror.push([n, dead ? "" : v, dead]);
-        }
-        const mirrorJs = mirror.length
-          ? `<script>try{${JSON.stringify(mirror)}.forEach(function(c){document.cookie=c[0]+"="+c[1]+"; Path=/; SameSite=Lax"+(c[2]?"; Max-Age=0":"")})}catch(e){}<\/script>`
-          : "";
-        el.prepend(`<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>` + mirrorJs, { html: true });
-        el.prepend(`<script src="${scriptSrc}"><\/script>`, { html: true });
-      }
+      element(el) { el.prepend(bootScripts, { html: true }); }
     });
     rewriter.on("form", {
       element(el) {
@@ -1444,7 +1443,16 @@ var ContentRewriter = class {
         }
       }
     });
-    return rewriter.transform(new Response(buffer, { headers, status: res.status }));
+    let body = buffer;
+    try {
+      const text = new TextDecoder().decode(buffer);
+      if (!/<head[\s>]/i.test(text)) {
+        const dt = text.match(/^\s*<!doctype[^>]*>/i);
+        body = dt ? text.slice(0, dt[0].length) + bootScripts + text.slice(dt[0].length)
+                  : bootScripts + text;
+      }
+    } catch {}
+    return rewriter.transform(new Response(body, { headers, status: res.status }));
   }
   static async rewriteCss(res, targetUrl, bpv) {
     const text = await res.text();
