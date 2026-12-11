@@ -3084,6 +3084,9 @@ function serveRoot(env, url) {
   const bpL = bpLang(env, url);
   const bpT = BP_LANGS[bpL];
   const bpB = BP_BODY[bpL] || BP_BODY.en;
+  // s0u7a.net tools exist in ja (root) and en only; other LP languages
+  // fall back to the English tools index.
+  const bpToolsBase = bpL === "ja" ? "https://s0u7a.net/tools" : "https://s0u7a.net/en/tools";
   const bpTitle = bpM.title || (bpM.name ? `${bpM.name} — ${bpT.title}` : bpT.title);
   const bpTagline = bpM.tagline || bpT.tagline;
   const bpAccentColor = bpAccent(env, url);
@@ -3351,7 +3354,7 @@ ${bpMirrorListItems()}
         <footer>
             <p><a href="${bpM.official}/">BunProxy official</a> — © <a href="https://github.com/souta-lab" target="_blank">souta-lab</a> · <a href="https://github.com/souta-lab/bunproxy">BunProxy on GitHub</a> · <a href="${bpM.official}/mirrors">Mirrors</a></p>
             <p>${bpLangLinks(env, bpL)}</p>
-            <p>${bpB.footerTools[0]}<a href="https://s0u7a.net/en/tools/url-parser">${bpB.footerTools[1]}</a> · <a href="https://s0u7a.net/en/tools/http-status">${bpB.footerTools[2]}</a> · <a href="https://s0u7a.net/en/tools">${bpB.footerTools[3]}</a></p>
+            <p>${bpB.footerTools[0]}<a href="${bpToolsBase}/url-parser">${bpB.footerTools[1]}</a> · <a href="${bpToolsBase}/http-status">${bpB.footerTools[2]}</a> · <a href="${bpToolsBase}">${bpB.footerTools[3]}</a></p>
             ${bpM.name || bpM.owner ? `<p>${bpB.operated.replace("{name}", bpM.name ? ` (${bpEscapeHtml(bpM.name)})` : "").replace("{owner}", bpEscapeHtml(bpM.owner || "a community volunteer")).replace("{contact}", bpM.contact ? (bpB.abuse.includes("{contact}") ? bpB.abuse.replace("{contact}", bpEscapeHtml(bpM.contact)) : bpB.abuse + bpEscapeHtml(bpM.contact)) : "")}</p>` : ""}
         </footer>
       </div>
