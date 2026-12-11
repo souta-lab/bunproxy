@@ -55,8 +55,8 @@ const LANE = process.env.BP_PROBE_LANE || "bunproxy-probe-cron";
 const HISTORY_CAP = 90;
 const LOCK_STALE_MS = 30 * 60 * 1000;
 
-const run = (cmd, args) => new Promise((resolve) => {
-  execFile(cmd, args, { maxBuffer: 16 * 1024 * 1024 },
+const run = (cmd, args, timeoutMs = 600_000) => new Promise((resolve) => {
+  execFile(cmd, args, { maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs },
     (err, stdout, stderr) => resolve({
       code: err && typeof err.code === "number" ? err.code : err ? 2 : 0,
       stdout: stdout || "", stderr: stderr || "",
@@ -95,18 +95,32 @@ try {
       probe = null;
       console.error("probe produced no JSON (exit " + r.code + "): " +
         (r.spawnError || r.stderr || r.stdout).slice(0, 500));
-      if (!probeExit) probeExit = 2;
+      probeExit = 2; // node crash exits 1: never read that as ALERT
     }
   }
 
   // --- update state / DORMANT streaks ---
   let state = { version: 1, hosts: {}, history: [] };
+  let stateCorrupt = false;
   try {
     const prev = JSON.parse(await readFile(STATE, "utf8"));
     if (prev && prev.version === 1) state = prev;
-  } catch { /* first run or unreadable state: start fresh */ }
+    else throw new Error("bad state shape");
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      // Never silently reset DORMANT streaks: quarantine and notify.
+      stateCorrupt = true;
+      await rename(STATE, STATE + ".corrupt-" + Date.now()).catch(() => {});
+    }
+  }
   const at = (probe && probe.at) || new Date().toISOString();
   const dormantNow = [], streakAlerts = [];
+  // Streaks move only on a valid run: probe fault, a host whose axis
+  // drew only NETWORK rounds, or a rerun <6h after the last recorded
+  // run (manual reruns must not inflate the streak; --force overrides)
+  // all freeze the counters.
+  const recentRerun = !own.includes("--force") && state.lastRun &&
+    Date.now() - Date.parse(state.lastRun.at) < 6 * 3600 * 1000;
   if (probe && Array.isArray(probe.results)) {
     const seen = new Set();
     for (const e of probe.results) {
@@ -114,13 +128,17 @@ try {
       seen.add(e.target);
       const h = state.hosts[e.target] ||
         { dormantStreak: 0, lastExplainedAt: null, lastVerdict: null };
-      const explained = probe.results.some((x) =>
+      const axisEntries = probe.results.filter((x) =>
+        x.kind === "registered" && x.target === e.target);
+      const valid = probeExit !== 2 && !recentRerun && axisEntries.every(
+        (x) => x.rounds.some((r) => r.cls !== "NETWORK"));
+      const explained = valid && probe.results.some((x) =>
         x.kind === "registered" && x.target === e.target &&
         x.rounds.some((r) => r.cls === "EXPLAINED"));
       if (explained) {
         h.dormantStreak = 0;
         h.lastExplainedAt = at;
-      } else if (e.verdict === "DORMANT") {
+      } else if (valid && e.verdict === "DORMANT") {
         h.dormantStreak = (h.dormantStreak || 0) + 1;
         dormantNow.push(e.target);
         if (h.dormantStreak >= THRESHOLD)
@@ -149,7 +167,8 @@ try {
 
   // --- notify ---
   const label = probeExit === 1 ? "ALERT" : probeExit === 3 ? "NOTICE"
-    : probeExit === 2 ? "FAULT" : streakAlerts.length ? "DORMANT" : "";
+    : probeExit === 2 ? "FAULT" : streakAlerts.length ? "DORMANT"
+    : stateCorrupt ? "FAULT" : "";
   let exit = probeExit;
   if (label && NOTIFY) {
     const lines = ["[bunproxy-probe " + label + "] denied-host probe exit=" +
@@ -168,10 +187,13 @@ try {
           e.rounds.map((r) => r.cls + "(" + r.status + ")").join(" "));
       }
     } else lines.push("- probe output unparseable; see scheduler log");
+    if (stateCorrupt)
+      lines.push("- state file was corrupt; quarantined as " +
+        STATE + ".corrupt-* and streaks restarted");
     for (const s of streakAlerts)
       lines.push("- " + s + " (threshold " + THRESHOLD +
         "; disappearance needs a direct-connection check, not just draws)");
-    const r = await run(LC, ["msg", LANE, lines.join("\n")]);
+    const r = await run(LC, ["msg", LANE, lines.join("\n")], 60_000);
     if (r.code !== 0 || r.spawnError) {
       console.error("lanechat notify failed: " +
         (r.spawnError || r.stderr || r.stdout).slice(0, 500));
