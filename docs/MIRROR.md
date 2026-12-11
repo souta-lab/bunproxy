@@ -40,6 +40,9 @@ or in the dashboard under Settings → Variables:
 | `MIRROR_NAME` | Display name of your mirror | `Alice's mirror` |
 | `MIRROR_OWNER` | Who operates it | `alice` |
 | `MIRROR_CONTACT` | Abuse contact shown in the footer | `abuse@example.com` |
+| `MIRROR_TITLE` | Landing-page title override (fingerprint dispersion) | `Alice Proxy — free web proxy` |
+| `MIRROR_TAGLINE` | Landing-page tagline override | your own one-liner |
+| `MIRROR_ACCENT` | Accent colour `#rrggbb` (default: derived from your hostname) | `#2563eb` |
 | `OFFICIAL_URL` | Official site the canonical points to. Leave the default unless you fork the whole project. | `https://bunproxy.s0u7a.f5.si` |
 
 Your name, owner and abuse contact appear in the footer of your mirror's
@@ -103,6 +106,59 @@ intact, rate limiting on, abuse contact shown, and the mirror actually
 proxies pages. Mirrors that stop answering the health check, remove the
 canonical/footer, or generate abuse reports without response are
 delisted.
+
+## Not getting blocklisted all at once
+
+A public mirror list helps users and search engines — and it is also
+exactly the list a filter vendor needs to category-register every
+address in one pass. So distribution is split into tiers:
+
+- **Official** — the main address. Always public; it is the SEO and
+  canonical anchor.
+- **Listed pool** — registered community/official mirrors in
+  `mirrors.json`. Public surfaces (`/mirrors`, `/mirrors.json`, the
+  landing-page mirror box) never show the whole pool: they show the
+  official address plus a **rotating subset of 3**, reselected daily
+  by date hash (the Tor-bridge idea: each look only reveals a few
+  addresses). The `/mirrors` page itself stays indexable with stable
+  copy, so it still works as the search landing page for "bunproxy
+  mirror" queries; only the address list rotates.
+- **Reserve** — deployed, health-checked mirrors that are **never
+  published**: not in this repo, not in `mirrors.json`, not served by
+  any endpoint. They live only in `mirrors.private.json` (gitignored;
+  see `mirrors.private.example.json`). When a listed mirror dies,
+  `node scripts/check-mirrors.mjs --promote --apply` swaps a healthy
+  reserve into the listed pool (and out of the private registry);
+  then commit and deploy. Keep at least as many reserves as listed
+  mirrors you cannot afford to lose, and refill the reserve after
+  every promotion. Note: an address that was ever published is
+  burned as a reserve — reserves must be fresh, unlisted domains.
+
+Honest limits: rotation slows down harvesting, it does not stop a
+patient vendor who scrapes daily or follows the mandatory footer
+link/canonical graph. The real defence is depth — many mirrors,
+many owners, many domains — plus reserves that have never been
+seen. Rotation and reserves buy time; they are not invisibility.
+
+### Domain diversity
+
+Do not concentrate mirrors under one registrable domain (including
+shared suffixes like `*.f5.si` or `*.workers.dev`): one category
+registration against the parent domain can take out every address
+under it together. Prefer: one mirror per registrable domain, spread
+across owners and TLDs, and keep reserve domains unrelated to listed
+ones. `check-mirrors.mjs` warns when the listed pool concentrates.
+
+### Fingerprint dispersion
+
+Mirrors should not be byte-identical copies. By default each mirror
+already differs: accent colour and favicon are derived from its own
+hostname. Operators can further set `MIRROR_NAME`, `MIRROR_TITLE`,
+`MIRROR_TAGLINE` and `MIRROR_ACCENT`. What must stay identical is
+only the license/SEO anchor: the canonical to the official landing
+page and the mandatory footer link + attribution. Everything
+cosmetic — title, tagline, colours, favicon, name — should disperse.
+
 
 ## Badge
 

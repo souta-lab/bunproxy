@@ -16,7 +16,7 @@
       "contact": "https://github.com/souta-lab/bunproxy/issues",
       "host": "proxy.s0u7a.f5.si",
       "owner": "souta-lab",
-      "role": "official-mirror",
+      "role": "listed",
       "lang": "en",
       "country": "global"
     },
@@ -26,7 +26,7 @@
       "contact": "https://github.com/souta-lab/bunproxy/issues",
       "host": "go.s0u7a.f5.si",
       "owner": "souta-lab",
-      "role": "official-mirror",
+      "role": "listed",
       "lang": "en",
       "country": "global"
     },
@@ -36,21 +36,11 @@
       "contact": "https://github.com/souta-lab/bunproxy/issues",
       "host": "web.s0u7a.f5.si",
       "owner": "souta-lab",
-      "role": "official-mirror",
-      "lang": "en",
-      "country": "global"
-    },
-    {
-      "added": "2026-12-09",
-      "category": "unknown",
-      "contact": "https://github.com/souta-lab/bunproxy/issues",
-      "host": "bunproxy.s0u7a.net",
-      "owner": "souta-lab",
-      "role": "reserve",
+      "role": "listed",
       "lang": "en",
       "country": "global"
     }
   ],
-  "note": "Mirror registry. Add community mirrors by PR after the health check passes (docs/MIRROR.md). Keep BP_MIRRORS in src/index.js in sync; scripts/check-mirrors.mjs verifies both.",
+  "note": "Public listed pool only. Reserve mirrors are never committed: keep them in mirrors.private.json (gitignored, see mirrors.private.example.json) and promote with scripts/check-mirrors.mjs --promote. Public surfaces serve a rotating daily subset of this pool. Keep BP_MIRRORS in src/index.js in sync.",
   "official": "https://bunproxy.s0u7a.f5.si"
 }

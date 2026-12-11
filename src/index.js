@@ -2586,13 +2586,57 @@ function serveOverride(req) {
 // MIRROR_OWNER, MIRROR_CONTACT (abuse contact), OFFICIAL_URL.
 const BP_VERSION = "1.0.0";
 const BP_OFFICIAL_DEFAULT = "https://bunproxy.s0u7a.f5.si";
+// Distribution tiers (docs/MIRROR.md "Not getting blocklisted all at
+// once"): only "official" + "listed" mirrors live in this public
+// registry. Reserve mirrors are NEVER committed or served: they sit
+// in a private registry (mirrors.private.json, gitignored) and are
+// promoted into the listed pool only when a listed mirror dies
+// (scripts/check-mirrors.mjs --promote). A public list is a gift to
+// filter vendors, so public surfaces show a rotating subset of the
+// listed pool, never the whole pool at once.
 const BP_MIRRORS = [
   { host: "bunproxy.s0u7a.f5.si", role: "official", owner: "souta-lab", added: "2026-12-09" },
-  { host: "proxy.s0u7a.f5.si", role: "official-mirror", owner: "souta-lab", added: "2026-12-09" },
-  { host: "go.s0u7a.f5.si", role: "official-mirror", owner: "souta-lab", added: "2026-12-09" },
-  { host: "web.s0u7a.f5.si", role: "official-mirror", owner: "souta-lab", added: "2026-12-09" },
-  { host: "bunproxy.s0u7a.net", role: "reserve", owner: "souta-lab", added: "2026-12-09" }
+  { host: "proxy.s0u7a.f5.si", role: "listed", owner: "souta-lab", added: "2026-12-09" },
+  { host: "go.s0u7a.f5.si", role: "listed", owner: "souta-lab", added: "2026-12-09" },
+  { host: "web.s0u7a.f5.si", role: "listed", owner: "souta-lab", added: "2026-12-09" }
 ];
+const BP_PUBLIC_SUBSET = 3;
+function bpHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+// Rotating public subset: official always, plus BP_PUBLIC_SUBSET
+// listed mirrors chosen by a daily (UTC) hash rotation, Tor-bridge
+// style -- any single scrape of /mirrors, /mirrors.json or the LP
+// only ever sees a few addresses, and the set changes daily. The
+// /mirrors page itself stays indexable (SEO landing for "bunproxy
+// mirror" queries); only the address list rotates.
+function bpPublicMirrors(now) {
+  const day = (now || new Date()).toISOString().slice(0, 10);
+  const official = BP_MIRRORS.filter((m) => m.role === "official");
+  const listed = BP_MIRRORS.filter((m) => m.role !== "official")
+    .slice().sort((a, b) => bpHash(day + a.host) - bpHash(day + b.host));
+  return [...official, ...listed.slice(0, BP_PUBLIC_SUBSET)];
+}
+// Fingerprint dispersion: every mirror looks slightly different by
+// default (accent colour + favicon derived from its own hostname),
+// and operators can override title/tagline/accent via env vars.
+// Canonical + mandatory footer link stay identical -- those are the
+// license/SEO anchors; everything cosmetic disperses so mirrors do
+// not share one byte-identical fingerprint for filter vendors.
+const BP_ACCENTS = ["#e0332b", "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d"];
+function bpAccent(env, url) {
+  const v = env && env.MIRROR_ACCENT;
+  if (typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v.trim())) return v.trim();
+  return BP_ACCENTS[bpHash(url ? url.hostname : "bunproxy") % BP_ACCENTS.length];
+}
+function serveFavicon(env, url) {
+  const m = bpMirrorInfo(env, url);
+  const letter = bpEscapeHtml(((m.name || m.host || "B").trim()[0] || "B").toUpperCase());
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${bpAccent(env, url)}"/><text x="32" y="43" font-family="Verdana,sans-serif" font-size="34" font-weight="700" fill="#fff" text-anchor="middle">${letter}</text></svg>`;
+  return new Response(svg, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
+}
 function bpOfficial(env) {
   const v = env && env.OFFICIAL_URL;
   return (typeof v === "string" && /^https:\/\/[^\s/]+$/.test(v)) ? v : BP_OFFICIAL_DEFAULT;
@@ -2601,6 +2645,8 @@ function bpMirrorInfo(env, url) {
   const str = (k) => (env && typeof env[k] === "string" && env[k].trim()) ? env[k].trim().slice(0, 120) : null;
   return {
     name: str("MIRROR_NAME"),
+    title: str("MIRROR_TITLE"),
+    tagline: str("MIRROR_TAGLINE"),
     owner: str("MIRROR_OWNER"),
     contact: str("MIRROR_CONTACT"),
     host: url ? url.hostname : null,
@@ -2617,13 +2663,13 @@ function bpHealth(env, url) {
   }, null, 2), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
 }
 function bpMirrorListItems() {
-  return BP_MIRRORS.map((m) =>
+  return bpPublicMirrors().map((m) =>
     `                <li><a href="https://${m.host}/">${m.host}</a>${m.role === "official" ? " (main)" : m.role === "reserve" ? " (reserve)" : ""}</li>`
   ).join("\n");
 }
 function serveMirrors(env, url) {
   const m = bpMirrorInfo(env, url);
-  const rows = BP_MIRRORS.map((x) =>
+  const rows = bpPublicMirrors().map((x) =>
     `                    <tr><td><a href="https://${x.host}/">${x.host}</a></td><td>${x.role}</td><td>${bpEscapeHtml(x.owner)}</td><td>${x.added}</td><td><a href="https://${x.host}/.well-known/bunproxy.json">health</a></td></tr>`
   ).join("\n");
   return new Response(`<!DOCTYPE html>
@@ -2636,7 +2682,7 @@ function serveMirrors(env, url) {
 <style>body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;line-height:1.6;color:#191b24}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d5d8e1;padding:.45rem .6rem;text-align:left}a{color:#b91c1c}</style>
 </head><body>
 <h1>BunProxy mirrors</h1>
-<p>BunProxy runs at several addresses. If one is blocked on your network, try another — they all open the same service. Community mirrors run by volunteers appear here after registration and a health check.</p>
+<p>BunProxy runs at several addresses. If one is blocked on your network, try another — they all open the same service. Community mirrors run by volunteers appear here after registration and a health check. This page shows a rotating selection that changes daily, so a single copy of the list never contains every address.</p>
 <table><thead><tr><th>Address</th><th>Role</th><th>Owner</th><th>Since</th><th>Status</th></tr></thead>
 <tbody>
 ${rows}
@@ -2644,7 +2690,7 @@ ${rows}
 <h2>Run your own mirror</h2>
 <p>Anyone can run a BunProxy mirror on their own domain with one Cloudflare Workers deploy. Registered mirrors get listed here and receive traffic when other addresses are blocked. Setup takes a few minutes: see <a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">the mirror guide</a>.</p>
 <p>Languages: ${bpLangLinks(env, "en")}. Community mirrors declare their country and language in the registry, so this list can be filtered by region as it grows.</p>
-<p>Machine-readable list: <a href="/mirrors.json">/mirrors.json</a>. Health endpoint for every mirror: <code>/.well-known/bunproxy.json</code>.</p>
+<p>Machine-readable rotating selection: <a href="/mirrors.json">/mirrors.json</a>. Health endpoint for every mirror: <code>/.well-known/bunproxy.json</code>.</p>
 <footer><p><a href="${m.official}/">BunProxy official</a> — free web proxy © <a href="https://github.com/souta-lab">souta-lab</a>. More browser tools at <a href="https://s0u7a.net/en/tools">s0u7a.net tools</a>.</p></footer>
 </body></html>`, { headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store" } });
 }
@@ -2775,21 +2821,25 @@ function serveRoot(env, url) {
   const bpM = bpMirrorInfo(env, url);
   const bpL = bpLang(env, url);
   const bpT = BP_LANGS[bpL];
+  const bpTitle = bpM.title || (bpM.name ? `${bpM.name} — ${bpT.title}` : bpT.title);
+  const bpTagline = bpM.tagline || bpT.tagline;
+  const bpAccentColor = bpAccent(env, url);
   return new Response(`
     <!DOCTYPE html>
     <html lang="${bpL}">
     <head>
       <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>${bpT.title}</title>
+      <title>${bpEscapeHtml(bpTitle)}</title>
       <meta name="description" content="${bpT.desc}">
       <link rel="canonical" href="${bpM.official}${bpLangPath(bpL)}">
 ${bpHreflang(env)}
       <meta property="og:site_name" content="BunProxy" />
       <meta property="og:type" content="website" />
-      <meta property="og:title" content="${bpT.title}" />
+      <meta property="og:title" content="${bpEscapeHtml(bpTitle)}" />
       <meta property="og:description" content="${bpT.desc}" />
       <meta property="og:url" content="${bpM.official}${bpLangPath(bpL)}" />
       <meta name="twitter:card" content="summary" />
+      <link rel="icon" href="/favicon.svg" type="image/svg+xml">
       <script type="application/ld+json">
         {"@context": "https://schema.org", "@type": "WebSite", "name": "BunProxy", "url": "https://bunproxy.s0u7a.f5.si/", "description": "Free web proxy to unblock any website. No sign-up, no install."}
       </script>
@@ -2800,7 +2850,7 @@ ${bpHreflang(env)}
             --ink: #191b24;
             --muted: #555967;
             --line: #d5d8e1;
-            --heat: #e0332b;
+            --heat: ${bpAccentColor};
             --font-body: system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif;
             --font-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
         }
@@ -2978,7 +3028,7 @@ ${bpHreflang(env)}
         </div>
         <p class="brand">BunProxy</p>
         <h1>${bpT.h1}</h1>
-        <p class="tagline">${bpT.tagline}</p>
+        <p class="tagline">${bpEscapeHtml(bpTagline)}</p>
         <ul class="badges">${bpT.badges.map((b) => `<li>${bpEscapeHtml(b)}</li>`).join("")}</ul>
 
         <div class="search-box">
@@ -3073,7 +3123,7 @@ ${bpHreflang(env)}
             <ul>
 ${bpMirrorListItems()}
             </ul>
-            <p>Full list with status: <a href="${bpM.official}/mirrors">BunProxy mirrors</a>. Want to help? <a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">Run your own mirror</a> on your domain — it takes one deploy.</p>
+            <p>More addresses (rotating daily): <a href="${bpM.official}/mirrors">BunProxy mirrors</a>. Want to help? <a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">Run your own mirror</a> on your domain — it takes one deploy.</p>
         </div>
 
         <div class="limitations">
@@ -3102,11 +3152,12 @@ var index_default = {
     if (url.pathname === "/" || /^\/(ja|es|pt|fr|de)\/$/.test(url.pathname)) return serveRoot(env, url);
     if (url.pathname === "/go") return serveGo(env, url);
     if (url.pathname === "/mirrors") return serveMirrors(env, url);
-    if (url.pathname === "/mirrors.json") return new Response(JSON.stringify({ official: bpOfficial(env), mirrors: BP_MIRRORS }, null, 2), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600", "Access-Control-Allow-Origin": "*" } });
+    if (url.pathname === "/mirrors.json") return new Response(JSON.stringify({ official: bpOfficial(env), mirrors: bpPublicMirrors(), note: "Rotating daily subset of the listed pool; reserve mirrors are never published." }, null, 2), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
     if (url.pathname === "/.well-known/bunproxy.json" || url.pathname === "/api/health") return bpHealth(env, url);
     if (url.pathname === "/robots.txt") return serveRobots(env, url);
     if (url.pathname === "/sitemap.xml") return serveSitemap(env, url);
     if (url.pathname === "/badge.svg") return serveBadge();
+    if (url.pathname === "/favicon.svg") return serveFavicon(env, url);
     // Browsers request /favicon.ico on the proxy origin for proxied pages
     // whose icon links were dropped/rewritten; answer 204 instead of a
     // proxy-target 400 (measured 2026-12-10 q-bunproxy-promo-0029).

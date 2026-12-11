@@ -1,0 +1,14 @@
+{
+  "note": "Copy to mirrors.private.json (gitignored). Reserve mirrors: deployed, health-checked, but never published until promoted.",
+  "mirrors": [
+    {
+      "host": "reserve.example.com",
+      "role": "reserve",
+      "owner": "you",
+      "contact": "abuse@example.com",
+      "added": "2026-01-01",
+      "lang": "en",
+      "country": "global"
+    }
+  ]
+}
