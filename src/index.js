@@ -274,7 +274,7 @@ async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl) {
       method: "GET",
       headers: HeaderManager.prepareRequest(reqHeaders, canaryUrl, reqUrl),
       redirect: "manual",
-      signal: AbortSignal.timeout(3000)
+      signal: AbortSignal.timeout(bpGeneratorDir(dir) ? 6000 : 3000)
     });
   } catch { return true; }
   try {
