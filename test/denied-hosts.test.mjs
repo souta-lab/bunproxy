@@ -4,12 +4,8 @@
 // Unregistered guards pin deliberate exclusions (*.sourceforge.io,
 // *.dl.sourceforge.net, www.stackoverflow.com) so registry drift
 // fails loudly. Run: node test/denied-hosts.test.mjs
-import fs from "node:fs";
-const src = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
-const grab = (a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);if(i<0||j<0)throw new Error(a);return src.slice(i,j);};
-const code = 'const CONFIG={PARAM_BPV:"bpv",PARAM_TARGET:"__proxy_target__",PARAM_FALLBACK:"targetUrl"};\n'
- + grab("function bpEscapeHtml","function bpB64UrlEncode");
-const fn = new Function(code + "; return bpUpstreamDeniedPage;")();
+import { loadWorkerFns } from "./_grab.mjs";
+const { bpUpstreamDeniedPage: fn } = loadWorkerFns();
 const req=(m,h)=>new Request("https://bunproxy.s0u7a.net/proxy",{method:m,headers:h});
 const res=(s,b,h={})=>new Response(b,{status:s,headers:{"Content-Type":"text/html; charset=UTF-8",...h}});
 const NAV={"Sec-Fetch-Dest":"document","Sec-Fetch-Mode":"navigate",Accept:"text/html"};
@@ -47,6 +43,13 @@ const cases=[
  ["codeberg challenge shape not in CF group",req("GET",NAV),res(403,CHL,MIT),"https://codeberg.org/x",null],
  ["codeberg 200 exact body",req("GET",NAV),new Response("Access denied.",{status:200,headers:{"Content-Type":"text/plain"}}),"https://codeberg.org/x",null],
  ["codeberg regression",req("GET",NAV),new Response("Access denied.",{status:403,headers:{"Content-Type":"text/plain"}}),"https://codeberg.org/x",403],
+ // Trailing dot is the same host in FQDN form, not a new registry
+ // entry: normalized before exact-match (q-0099). Conversion still
+ // requires the full measured criteria, so only a real challenge
+ // response converts. Double dot stays unmatched.
+ ["trailing-dot sourceforge converts",req("GET",NAV),res(403,CHL,MIT),"https://sourceforge.net./projects/x/",403],
+ ["trailing-dot codeberg converts",req("GET",NAV),new Response("Access denied.",{status:403,headers:{"Content-Type":"text/plain"}}),"https://codeberg.org./x",403],
+ ["double-dot not registered",req("GET",NAV),res(403,CHL,MIT),"https://sourceforge.net../projects/x/",null],
 ];
 let pass=0;
 for(const [name,rq,rs,t,exp] of cases){

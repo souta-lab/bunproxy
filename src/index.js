@@ -225,17 +225,23 @@ async function bpUpstreamDeniedPage(req, res, targetUrl) {
   if (tu.protocol !== "https:" && tu.protocol !== "http:") return null;
   if (!bpIsHtmlNavigation(req)) return null;
   const ct = (res.headers.get("Content-Type") || "").toLowerCase();
-  if (tu.hostname === "codeberg.org") {
+  // Trailing dot is the same host in FQDN form, not a new registry
+  // entry (q-0099): strip one dot before exact-match. Conversion
+  // still requires each branch's full measured criteria, so only a
+  // real denial/challenge response converts. tu stays unmodified
+  // for the direct link; a double dot remains unmatched.
+  const host = tu.hostname.endsWith(".") ? tu.hostname.slice(0, -1) : tu.hostname;
+  if (host === "codeberg.org") {
     if (res.status !== 403 || !ct.startsWith("text/plain")) return null;
     if (await bpReadBodyUpTo(res, 14) !== "Access denied.") return null;
     return bpDeniedPage(tu, 403, "Codeberg refused this proxied request",
       "Through BunProxy, codeberg.org returned <strong>403 Access denied.</strong>");
   }
-  if (tu.hostname === "sourceforge.net" ||
-      tu.hostname === "www.sourceforge.net" ||
-      tu.hostname === "downloads.sourceforge.net" ||
-      tu.hostname === "sourceforge.io" ||
-      tu.hostname === "stackoverflow.com") {
+  if (host === "sourceforge.net" ||
+      host === "www.sourceforge.net" ||
+      host === "downloads.sourceforge.net" ||
+      host === "sourceforge.io" ||
+      host === "stackoverflow.com") {
     // Cloudflare managed challenge that cannot complete through the
     // proxy (q-0083, fresh-profile Brave: proxied navigation stuck
     // on "Just a moment..." 35s+, challenge-platform script itself
@@ -275,12 +281,12 @@ async function bpUpstreamDeniedPage(req, res, targetUrl) {
     if (body === null) return null;
     if (!body.includes("/cdn-cgi/challenge-platform/")) return null;
     return bpDeniedPage(tu, res.status,
-      tu.hostname + " refused this proxied request",
-      "Through BunProxy, " + tu.hostname + " returned a <strong>" +
+      host + " refused this proxied request",
+      "Through BunProxy, " + host + " returned a <strong>" +
       "Cloudflare browser check</strong> (" + res.status +
       ") that cannot complete through a proxy.");
   }
-  if (tu.hostname === "opendev.org") {
+  if (host === "opendev.org") {
     // Anubis egress deny: 200 HTML, exactly one error-code sentence
     // (en/ja), Oh noes! title, never the PoW challenge page.
     if (res.status !== 200 || !ct.startsWith("text/html")) return null;

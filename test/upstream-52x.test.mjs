@@ -1,11 +1,7 @@
 // Upstream 52x -> honest 502 conversion (bpUpstream52xPage, q-0095).
 // Run: node test/upstream-52x.test.mjs
-import fs from "node:fs";
-const src = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
-const grab = (a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);if(i<0||j<0)throw new Error(a);return src.slice(i,j);};
-const code = 'const CONFIG={PARAM_BPV:"bpv",PARAM_TARGET:"__proxy_target__",PARAM_FALLBACK:"targetUrl"};\n'
- + grab("function bpEscapeHtml","function bpB64UrlEncode");
-const fn = new Function(code + "; return bpUpstream52xPage;")();
+import { loadWorkerFns } from "./_grab.mjs";
+const { src, bpUpstream52xPage: fn } = loadWorkerFns();
 const req=(m,h)=>new Request("https://bunproxy.s0u7a.net/proxy",{method:m,headers:h});
 const res=(s)=>new Response("cf error page",{status:s,headers:{"Content-Type":"text/html"}});
 const NAV={"Sec-Fetch-Dest":"document","Sec-Fetch-Mode":"navigate",Accept:"text/html"};
