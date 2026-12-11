@@ -72,6 +72,20 @@ function bpAllBaseDirs(cookieHeader) {
 // Set-Cookie the jar never sees). Oversized values (>3800B encoded,
 // near the per-cookie browser cap) are not bridged; the jar still
 // carries them for fetch/XHR.
+// Same-name cookies on different upstream Paths must not collide
+// in the jar (q-bunproxy-promo-0081, measured q-0079: Path=/, /app
+// and /app/deep collapsed to one bridge cookie, last value sent to
+// every path, path-scoped deletion killed the shared cookie).
+// Path=/ keeps the legacy bridge name (existing cookies migrate
+// zero); a non-root Path appends "~<16hex hash of the path>" to
+// the bridge name ("~" is a valid cookie-name token char and never
+// occurs in b64url, so parsing stays unambiguous). A missing,
+// empty or non-"/" Path attribute means the RFC 6265 default-path
+// (directory of the request URL), computed before the root test.
+// Reconstruction hash-matches the suffix against every path-match
+// candidate prefix of the request pathname and forwards only
+// matches; on a same-name clash the longest matching path wins,
+// mirroring browser send order.
 function bpIsChallengePath(pathname) {
   return pathname.startsWith("/.within.website/") ||
     pathname.startsWith("/.internal/") ||
@@ -178,11 +192,20 @@ function bpB64UrlDecode(str) {
 function bpOriginHash(origin) {
   return bpPathHash(origin) + bpPathHash(origin + "#bp_c");
 }
+function bpCookiePathHash(path) {
+  return bpPathHash(path) + bpPathHash(path + "#bp_c_path");
+}
+// RFC 6265 default-path of a request URL pathname.
+function bpDefaultCookiePath(pathname) {
+  if (!pathname || pathname[0] !== "/") return "/";
+  const last = pathname.lastIndexOf("/");
+  return last <= 0 ? "/" : pathname.slice(0, last);
+}
 function bpBridgeSetCookies(rawCookies, targetUrl) {
   const out = [];
-  let origin;
-  try { origin = new URL(targetUrl).origin; } catch { return out; }
-  const prefix = "bp_c_" + bpOriginHash(origin) + "_";
+  let tu;
+  try { tu = new URL(targetUrl); } catch { return out; }
+  const prefix = "bp_c_" + bpOriginHash(tu.origin) + "_";
   for (const raw of rawCookies || []) {
     const semi = raw.indexOf(";");
     const pair = (semi >= 0 ? raw.slice(0, semi) : raw).trim();
@@ -194,8 +217,12 @@ function bpBridgeSetCookies(rawCookies, targetUrl) {
     const attrs = semi >= 0 ? raw.slice(semi + 1) : "";
     const encoded = encodeURIComponent(value);
     if (encoded.length > 3800) continue;
+    const pm = attrs.match(/(?:^|;)\s*path\s*=\s*([^;]*)/i);
+    let cpath = pm ? pm[1].trim().replace(/^"(.*)"$/, "$1") : "";
+    if (!cpath.startsWith("/")) cpath = bpDefaultCookiePath(tu.pathname);
+    const suffix = cpath === "/" ? "" : "~" + bpCookiePathHash(cpath);
     const ss = attrs.match(/(?:^|;)\s*samesite\s*=\s*(lax|strict|none)/i);
-    let cookie = prefix + bpB64UrlEncode(name) + "=" + encoded +
+    let cookie = prefix + bpB64UrlEncode(name) + suffix + "=" + encoded +
       "; Path=/; SameSite=" + (ss ? ss[1][0].toUpperCase() + ss[1].slice(1).toLowerCase() : "Lax") + "; Secure";
     const maxAge = attrs.match(/(?:^|;)\s*max-age\s*=\s*(-?\d+)/i);
     const expires = attrs.match(/(?:^|;)\s*expires\s*=\s*([^;]+)/i);
@@ -212,19 +239,51 @@ function bpBridgeSetCookies(rawCookies, targetUrl) {
 // passthrough). Internal bp_* cookies never go upstream.
 function bpRealCookiePairs(cookieHeader, targetUrl) {
   const bridge = new Map(), plain = new Map();
-  let prefix = null;
-  try { prefix = "bp_c_" + bpOriginHash(new URL(targetUrl).origin) + "_"; } catch {}
+  let prefix = null, pathname = "/";
+  try {
+    const tu = new URL(targetUrl);
+    prefix = "bp_c_" + bpOriginHash(tu.origin) + "_";
+    pathname = tu.pathname || "/";
+  } catch {}
+  // Every cookie Path that RFC 6265 path-matches this request:
+  // prefixes of pathname ending at a segment boundary or with "/",
+  // plus pathname itself. Map hash -> path length for the
+  // longest-match-wins rule. Root (legacy name) is length 1.
+  const matchLen = new Map();
+  for (let i = 1; i <= pathname.length; i++) {
+    if (i === pathname.length || pathname[i] === "/") {
+      const cand = pathname.slice(0, i);
+      if (cand !== "/") matchLen.set(bpCookiePathHash(cand), cand.length);
+      if (i < pathname.length) {
+        const candSlash = pathname.slice(0, i + 1);
+        if (candSlash !== "/") matchLen.set(bpCookiePathHash(candSlash), candSlash.length);
+      }
+    }
+  }
+  const best = new Map(); // original name -> {len, value}
   for (const part of (cookieHeader || "").split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
     const name = part.slice(0, eq).trim();
     const value = part.slice(eq + 1).trim();
     if (prefix && name.startsWith(prefix)) {
-      try { bridge.set(bpB64UrlDecode(name.slice(prefix.length)), decodeURIComponent(value)); } catch {}
+      let rest = name.slice(prefix.length), len = 1;
+      const sm = rest.match(/~([0-9a-f]{16})$/);
+      if (sm) {
+        if (!matchLen.has(sm[1])) continue; // path does not match
+        len = matchLen.get(sm[1]);
+        rest = rest.slice(0, -17);
+      }
+      try {
+        const orig = bpB64UrlDecode(rest);
+        const prev = best.get(orig);
+        if (!prev || len > prev.len) best.set(orig, { len, value: decodeURIComponent(value) });
+      } catch {}
     } else if (!/^(bp_page|bp_base|bp_b_[0-9a-f]{8}|bp_p_[0-9a-f]{8}|bp_c_[0-9a-f]{8}([0-9a-f]{8})?_.*)$/.test(name)) {
       if (!plain.has(name)) plain.set(name, value);
     }
   }
+  for (const [n, e] of best) bridge.set(n, e.value);
   return { bridge, plain };
 }
 // Adoption gate for asset-recovery candidates (q-bunproxy-promo-0068).
