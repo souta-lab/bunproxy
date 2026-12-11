@@ -375,6 +375,12 @@ async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl, search) {
   } catch { return true; }
   try {
     const ct = (canary.headers.get("Content-Type") || "").toLowerCase();
+    // Generator dirs may 403/429 a fresh canary name (uncached
+    // generation blocked, thum.io measured q-0073: 403 image/png)
+    // while serving a cached candidate; an image-CT block from a
+    // known generator shape is still generator evidence.
+    if (bpGeneratorDir(dir) && (canary.status === 403 || canary.status === 429) &&
+        ct.startsWith("image/")) return false;
     if (!bpRetryTypeOk(ext, canary.status, ct)) return true;
     if (!await bpRetryBodyOk(ext, canary, "GET", ct)) return true;
     const cl = candRes.headers.get("Content-Length");
