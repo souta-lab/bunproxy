@@ -2066,6 +2066,24 @@ var CLIENT_SCRIPT = `
              window.location.pathname.startsWith(CFG.PROXY_PATH + "/"))) {
             const v = bpVirtualUrl(currentTarget);
             if (v) { history.replaceState(history.state, "", v); bpPageCookie(); bpRootMark(currentTarget); }
+            // One-shot-reload arming (q-bunproxy-promo-0108): a root
+            // target boots its SPA at the virtual "/", which is not a
+            // real route for locale-redirecting sites (upstream "/"
+            // would 302 to a locale path; the proxy serves the root
+            // shell with 200), so the router latches its notfound
+            // route and a later pushState to the locale path never
+            // re-runs initial route resolution. Remember the root
+            // boot; bpSetTarget reloads once on the first transition
+            // to a non-root path, re-booting the SPA at that path via
+            // the bp_p_/bp_page Document recovery (the manually
+            // verified reload path). Root SPAs that stay on "/"
+            // (Squoosh) never transition and are untouched.
+            try {
+                if (new URL(currentTarget).pathname === "/") {
+                    sessionStorage.setItem("bp_root_boot", "1");
+                    sessionStorage.removeItem("bp_root_reloaded");
+                }
+            } catch(e) {}
         } else if (currentTarget && window.location.pathname === "/") {
             // Recovered root load (server-side bpRootReloadTarget):
             // the visible pathname is already "/", so the branch above
@@ -2090,6 +2108,18 @@ var CLIENT_SCRIPT = `
             currentTarget = u;
             bpRootMark(u);
             try { sessionStorage.setItem("p_target", u); } catch(e) {}
+            // One-shot reload on first root->non-root transition
+            // (armed at guard time, see bp_root_boot): re-boot the
+            // SPA at its locale path instead of leaving it on the
+            // notfound route it latched at "/" (q-0108).
+            try {
+                if (new URL(u).pathname !== "/" &&
+                    sessionStorage.getItem("bp_root_boot") === "1" &&
+                    !sessionStorage.getItem("bp_root_reloaded")) {
+                    sessionStorage.setItem("bp_root_reloaded", "1");
+                    location.reload();
+                }
+            } catch(e) {}
         };
         const bpHistUrl = function(url) {
             if (url == null || url === "") return url;

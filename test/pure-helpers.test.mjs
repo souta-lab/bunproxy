@@ -151,6 +151,8 @@ eq("client gateway mirror present in src",
   eq("public 172.32 marker allowed", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=https%3A%2F%2F172.32.0.5" })), "https://172.32.0.5/");
   eq("dot-local marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=http%3A%2F%2Fnas.local" })), "");
   eq("client bp_root marker has TTL", src.includes("Max-Age=28800"), true);
+  eq("client one-shot root reload armed", src.includes('sessionStorage.setItem("bp_root_boot", "1")'), true);
+  eq("client one-shot root reload fires once", src.includes('sessionStorage.getItem("bp_root_reloaded")'), true);
   // Client-side mirrors: virtual URL for a root target and the
   // marker writer must both be present in the client script.
   eq("client bpVirtualUrl has no root exclusion",
