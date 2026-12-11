@@ -129,6 +129,15 @@ const NEGATIVE = [
   // (q-0090 3/3), so a browser-axis RAW would be a new fact.
   ["https://www.phoronix.com/",
    { curl: ["RAW-CHALLENGE"], browser: [] }],
+  // q-0092: proxied nav draws 403 OTHER on both UA axes, but it is a
+  // DataDome captcha (x-datadome: protected, captcha-delivery body,
+  // no cf-mitigated), and the identical refusal holds direct
+  // (PC home line + VM: both UAs 403 DataDome). Fresh headless Chrome
+  // is stuck on the captcha direct (2/2) yet reaches the real page
+  // through the proxy (2/2, ~1.62MB DOM), so there is no
+  // proxied-only differential and registration was rejected.
+  // OTHER raises no NOTICE; a future RAW-* class here still does,
+  // which is the re-review trigger.
   ["https://www.nytimes.com/", { curl: [], browser: [] }],
 ];
 const SANITY = ["https://example.com/"];
