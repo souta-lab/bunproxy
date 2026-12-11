@@ -7,7 +7,9 @@
 // Run: node test/pure-helpers.test.mjs
 import { loadWorkerFns } from "./_grab.mjs";
 const { src, bpPathHash, bpDirFromBValue, bpAllBaseDirs, bpIsChallengePath,
-  bpIsTagHost, bpIsGatewayPath, bpAssetRootDirs } = loadWorkerFns();
+  bpIsTagHost, bpIsGatewayPath, bpAssetRootDirs,
+  bpB64UrlEncode, bpB64UrlDecode, bpOriginHash, bpCookiePathHash,
+  bpDefaultCookiePath } = loadWorkerFns();
 
 let pass = 0, total = 0;
 function eq(name, got, exp) {
@@ -134,6 +136,54 @@ eq("deduped, invalid skipped",
   bpAssetRootDirs("https://a.example/x", "https://a.example", "not a url", true),
   ["https://a.example/"]);
 eq("all empty", bpAssetRootDirs("", "", "", true), []);
+
+// --- bp_c_ bridge helpers after the old chunk end (q-0106) ---
+// These spell the on-the-wire bridge cookie name
+// bp_c_<bpOriginHash>_<bpB64UrlEncode(name)>[~<bpCookiePathHash>].
+// A silent salt/alphabet/padding change orphans every bridge
+// cookie already in browsers (Anubis/PoW re-loops, no error
+// anywhere), so literals are frozen, never recomputed.
+// bpB64UrlEncode: URL-safe alphabet, padding stripped, UTF-8.
+for (const [input, exp] of [
+  ["", ""],
+  [">>>", "Pj4-"], // '+' -> '-'
+  ["???", "Pz8_"], // '/' -> '_'
+  ["\u00ff\u00fe", "w7_Dvg"], // both substitutions in one value
+  ["f", "Zg"], // '==' stripped
+  ["fo", "Zm8"], // '=' stripped
+  ["\u00e9", "w6k"], // UTF-8 bytes, not Latin-1
+  ["\u{1F600}", "8J-YgA"], // surrogate pair via TextEncoder
+]) eq(`bpB64UrlEncode(${JSON.stringify(input)})`, bpB64UrlEncode(input), exp);
+// Decode round-trips the stored form (unpadded input re-padded).
+eq("bpB64UrlDecode round-trips",
+  [">>>", "???", "f", "fo", "\u00e9", "\u{1F600}", "__Host-id", "a=b;c"]
+    .map((x) => bpB64UrlDecode(bpB64UrlEncode(x))),
+  [">>>", "???", "f", "fo", "\u00e9", "\u{1F600}", "__Host-id", "a=b;c"]);
+// Invalid input throws; bpRealCookiePairs' catch{} skipping the
+// cookie is the contract built on that throw. Assert throw only,
+// not the error class/message.
+for (const bad of ["!", "a"]) {
+  let threw = false;
+  try { bpB64UrlDecode(bad); } catch { threw = true; }
+  eq(`bpB64UrlDecode(${JSON.stringify(bad)}) throws`, threw, true);
+}
+// Hash composition: bpPathHash(x) + bpPathHash(x + salt), the salt
+// is the only thing separating the two namespaces.
+eq("bpOriginHash(example)", bpOriginHash("https://example.com"), "6fbc04d3c2f4ec1c");
+eq("bpOriginHash(github)", bpOriginHash("https://github.com"), "aec1ed8ad45eb37b");
+eq("bpCookiePathHash(/app)", bpCookiePathHash("/app"), "1481d23589645818");
+eq("bpCookiePathHash(/)", bpCookiePathHash("/"), "2a0c975ee00e49e7");
+eq("salts separate namespaces on same input",
+  bpOriginHash("/app") === bpCookiePathHash("/app"), false);
+eq("hash shape is 16 lowercase hex",
+  /^[0-9a-f]{16}$/.test(bpOriginHash("https://x.example")) &&
+  /^[0-9a-f]{16}$/.test(bpCookiePathHash("/x")), true);
+// bpDefaultCookiePath: RFC 6265 default-path (directory of the
+// request pathname); feeds the root test in bpBridgeSetCookies.
+for (const [input, exp] of [
+  ["", "/"], ["abc", "/"], ["/", "/"], ["/a", "/"],
+  ["/a/", "/a"], ["/a/b", "/a"], ["/a/b/", "/a/b"],
+]) eq(`bpDefaultCookiePath(${JSON.stringify(input)})`, bpDefaultCookiePath(input), exp);
 
 console.log(pass + "/" + total);
 if (pass !== total) process.exit(1);

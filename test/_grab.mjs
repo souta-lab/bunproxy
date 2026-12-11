@@ -1,7 +1,10 @@
 // Shared string-grab harness for worker-internal functions.
 // src/index.js is a built bundle with no importable internals, so
-// tests slice the bpPathHash..bpB64UrlEncode chunk (the pure
-// helpers before bpEscapeHtml joined in q-bunproxy-promo-0103)
+// tests slice the bpPathHash..bpBridgeSetCookies chunk (the pure
+// helpers before bpEscapeHtml joined in q-bunproxy-promo-0103;
+// the bp_c_ bridge helpers after the old bpB64UrlEncode end anchor
+// joined in q-bunproxy-promo-0106 -- bpBridgeSetCookies itself is
+// the new excluded end anchor)
 // and eval it with a CONFIG stub. Every assumption of that slice
 // is asserted loudly here (q-bunproxy-promo-0099, pi audit
 // q-0097; q-0101):
@@ -34,6 +37,11 @@ const REQUIRED = [
   "bpDeniedPage",
   "bpUpstream52xPage",
   "bpUpstreamDeniedPage",
+  "bpB64UrlEncode",
+  "bpB64UrlDecode",
+  "bpOriginHash",
+  "bpCookiePathHash",
+  "bpDefaultCookiePath",
 ];
 // Key names only; values are extracted from src CONFIG below so a
 // src value change is followed, not silently tested against a
@@ -81,13 +89,13 @@ export function loadWorkerFns() {
   // pure-helpers.test.mjs); line-start uniqueness is what counts
   // here, and dedenting that copy would fail loudly, by design.
   const startRe = /^function bpPathHash\(/gm;
-  const endRe = /^function bpB64UrlEncode\(/gm;
+  const endRe = /^function bpBridgeSetCookies\(/gm;
   const starts = [...src.matchAll(startRe)];
   const ends = [...src.matchAll(endRe)];
   if (starts.length !== 1) fail(`anchor bpPathHash: ${starts.length} line-start definitions in src, want 1`);
-  if (ends.length !== 1) fail(`anchor bpB64UrlEncode: ${ends.length} line-start definitions in src, want 1`);
+  if (ends.length !== 1) fail(`anchor bpBridgeSetCookies: ${ends.length} line-start definitions in src, want 1`);
   const i = starts[0].index, j = ends[0].index;
-  if (!(j > i)) fail(`anchor order reversed: bpPathHash@${i} bpB64UrlEncode@${j}`);
+  if (!(j > i)) fail(`anchor order reversed: bpPathHash@${i} bpBridgeSetCookies@${j}`);
   const chunk = src.slice(i, j);
   for (const name of REQUIRED) {
     const n = count(new RegExp(`^(?:async )?function ${name}\\(`, "gm"), chunk);
