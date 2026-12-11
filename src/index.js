@@ -99,11 +99,11 @@ function bpIsChallengePath(pathname) {
 // answer 200 (census74/80: 61 hosts, codeberg the only exact match),
 // and opendev.org answers Worker egress with an Anubis deny page
 // (200 text/html, stable error code, no PoW; q-0076/78/79/80), and
-// sourceforge.net/stackoverflow.com answer proxied navigations with
-// a Cloudflare challenge that cannot complete through the proxy
-// while direct navigations answer 200 (q-0083 fresh-profile
-// measurement; phoronix/nytimes answered 200 proxied and stay
-// unregistered). The
+// sourceforge.net (+www/downloads, q-0085)/stackoverflow.com answer
+// proxied navigations with a Cloudflare challenge that cannot
+// complete through the proxy while direct navigations answer 200
+// (q-0083/q-0085 fresh-profile measurement; phoronix/nytimes
+// answered 200 proxied and stay unregistered). The
 // fixed text alone has no discriminating power (auth walls, geo/legal
 // and account-state 403s use the same words), so any-host
 // generalization was rejected: registration requires the same
@@ -200,6 +200,8 @@ async function bpUpstreamDeniedPage(req, res, targetUrl) {
       "Through BunProxy, codeberg.org returned <strong>403 Access denied.</strong>");
   }
   if (tu.hostname === "sourceforge.net" ||
+      tu.hostname === "www.sourceforge.net" ||
+      tu.hostname === "downloads.sourceforge.net" ||
       tu.hostname === "stackoverflow.com") {
     // Cloudflare managed challenge that cannot complete through the
     // proxy (q-0083, fresh-profile Brave: proxied navigation stuck
@@ -207,9 +209,18 @@ async function bpUpstreamDeniedPage(req, res, targetUrl) {
     // 403; direct navigation answers 200, stackoverflow after its
     // own 403 challenge hop). phoronix/nytimes answered 200 proxied
     // in the same run, so they are NOT registered: a passable
-    // challenge must not be replaced. downloads.sourceforge.net
-    // redirects to sourceforge.net before the challenge, so the
-    // sourceforge.net entry covers it. Require the cf-mitigated
+    // challenge must not be replaced. q-0085: www.sourceforge.net
+    // issues the same stuck challenge on its own host (fresh-profile
+    // proxied 35s stuck, direct 200 via apex), and
+    // downloads.sourceforge.net does too for some clients (curl nav
+    // 16/16 root+file 403 challenge; its challenge-platform script
+    // itself answers 403 through the proxy, so it cannot complete),
+    // while fresh-profile Brave draws redirect to sourceforge.net
+    // first and are covered by the apex entry -- registration here
+    // only fires on an actual challenge response, so the redirect
+    // path is unchanged. www.stackoverflow.com only 302s to the
+    // apex (curl 6/6, browser covered by apex entry) and stays
+    // unregistered. Require the cf-mitigated
     // header AND the challenge-platform body marker (the
     // "Just a moment..." title is locale/decoration-fragile and
     // adds no discrimination on top; pi audit q-0083). Anything
