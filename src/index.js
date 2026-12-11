@@ -155,6 +155,22 @@ function bpRootReloadTarget(method, url, headers) {
     if (!m) return "";
     const origin = new URL(decodeURIComponent(m[1])).origin;
     if (!/^https?:$/.test(new URL(origin).protocol)) return "";
+    // Defense in depth (pi review q-0107 P1, disposed q-0108): the
+    // marker is JS-clobberable by any proxied page, so never recover
+    // to this Worker's own host or to a private/loopback/link-local
+    // origin planted in bp_root.
+    const mh = new URL(origin).hostname.toLowerCase();
+    if (mh === u.hostname.toLowerCase()) return "";
+    if (mh === "localhost" || mh.endsWith(".local") || mh.endsWith(".internal")) return "";
+    const ip4 = mh.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ip4) {
+      const a = +ip4[1], b = +ip4[2];
+      if (a === 0 || a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
+          (a === 192 && b === 168) || (a === 169 && b === 254) || a >= 224) return "";
+    }
+    if (mh === "::1" || mh.startsWith("fe8") || mh.startsWith("fe9") ||
+        mh.startsWith("fea") || mh.startsWith("feb") ||
+        mh.startsWith("fc") || mh.startsWith("fd")) return "";
     const params = new URLSearchParams(u.search);
     params.delete("bpv");
     const qs = params.toString();
@@ -2038,7 +2054,7 @@ var CLIENT_SCRIPT = `
             const t = new URL(u);
             if (t.pathname === "/") {
                 document.cookie = "bp_root=" + encodeURIComponent(t.origin) +
-                    "; Path=/; SameSite=Lax; Secure";
+                    "; Path=/; SameSite=Lax; Secure; Max-Age=28800";
             } else {
                 document.cookie = "bp_root=; Path=/; Max-Age=0; SameSite=Lax";
             }
@@ -2050,6 +2066,13 @@ var CLIENT_SCRIPT = `
              window.location.pathname.startsWith(CFG.PROXY_PATH + "/"))) {
             const v = bpVirtualUrl(currentTarget);
             if (v) { history.replaceState(history.state, "", v); bpPageCookie(); bpRootMark(currentTarget); }
+        } else if (currentTarget && window.location.pathname === "/") {
+            // Recovered root load (server-side bpRootReloadTarget):
+            // the visible pathname is already "/", so the branch above
+            // is skipped -- replant the marker anyway, or a marker
+            // cleared by another tab makes the next reload land on
+            // the landing page (pi review q-0107 P1, disposed q-0108).
+            bpRootMark(currentTarget);
         }
     } catch(e) {}
     // History hooks: an SPA router pushing its own absolute upstream
@@ -3912,7 +3935,17 @@ var index_default = {
       try { tu = new URL(targetUrl); } catch { break; }
       if (!SELF_HOSTS.has(tu.hostname)) break;
       if (tu.pathname === CONFIG.PATH_SCRIPT) return serveOverride(req);
-      if (tu.pathname === "/") return serveRoot(env, url);
+      if (tu.pathname === "/") {
+        // Landing served through the SELF_HOSTS unwrap must clear
+        // the root markers exactly like the direct landing branch;
+        // otherwise a planted bp_root survives and every later
+        // same-origin "/" navigation re-enters recovery
+        // (pi review q-0107 P1, disposed q-0108).
+        const res = serveRoot(env, url);
+        res.headers.append("Set-Cookie", "bp_root=; Path=/; Max-Age=0; SameSite=Lax");
+        res.headers.append("Set-Cookie", "bp_page=; Path=/; Max-Age=0; SameSite=Lax");
+        return res;
+      }
       if (tu.pathname === "/favicon.ico" || tu.pathname.startsWith("/cdn-cgi/"))
         return new Response(null, { status: 204 });
       const inner = tu.searchParams.get(CONFIG.PARAM_TARGET) || tu.searchParams.get(CONFIG.PARAM_FALLBACK);

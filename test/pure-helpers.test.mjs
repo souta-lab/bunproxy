@@ -142,6 +142,15 @@ eq("client gateway mirror present in src",
   eq("non-root path untouched", bpRootReloadTarget("GET", "https://bunproxy.example/en/us", H(NAV)), "");
   eq("garbage marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=:::" })), "");
   eq("marker among other cookies", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "a=1; bp_root=https%3A%2F%2Fexample.com; b=2" })), "https://example.com/");
+  // q-0108: planted self/private markers never recover.
+  eq("self-host marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=https%3A%2F%2Fbunproxy.example" })), "");
+  eq("loopback marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=http%3A%2F%2F127.0.0.1%3A8787" })), "");
+  eq("link-local marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=http%3A%2F%2F169.254.169.254" })), "");
+  eq("private 192.168 marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=http%3A%2F%2F192.168.1.1" })), "");
+  eq("private 172.16 marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=http%3A%2F%2F172.20.0.5" })), "");
+  eq("public 172.32 marker allowed", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=https%3A%2F%2F172.32.0.5" })), "https://172.32.0.5/");
+  eq("dot-local marker rejected", bpRootReloadTarget("GET", "https://bunproxy.example/", H({ ...NAV, "Cookie": "bp_root=http%3A%2F%2Fnas.local" })), "");
+  eq("client bp_root marker has TTL", src.includes("Max-Age=28800"), true);
   // Client-side mirrors: virtual URL for a root target and the
   // marker writer must both be present in the client script.
   eq("client bpVirtualUrl has no root exclusion",
