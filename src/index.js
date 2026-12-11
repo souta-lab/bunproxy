@@ -91,20 +91,24 @@ function bpIsChallengePath(pathname) {
     pathname.startsWith("/.internal/") ||
     pathname.startsWith("/cdn-cgi/challenge-platform/");
 }
-// Codeberg upstream refusal explanation (q-bunproxy-promo-0077):
-// measured 2026-12-11 (census74): codeberg.org answers every Worker-
-// egress request 403 text/plain "Access denied." (all paths, all
-// UA/Accept/Referer variants) while direct requests answer 200.
-// Header changes cannot fix it and the refusal cause (egress
-// IP/ASN vs TLS fingerprint vs front WAF) is unseparated, so the
-// page states only the observation, never a cause. For HTML
-// navigations only, replace that exact refusal with an explanation
-// + direct link, keeping 403 so nothing mistakes it for the real
-// page. Subresources, non-GET, other hosts/ports and any other
-// 403 body pass through untouched. Fresh headers only: upstream
-// Set-Cookie/ETag/Location must not ride onto the synthetic page,
-// and no-store+Vary keeps it from alternating with the raw 403
-// under one proxy URL in any cache. (pi critique adopted.)
+// Upstream refusal explanation (q-bunproxy-promo-0077, generalized to
+// a host table in q-0080): only hosts with measured differential
+// evidence are registered -- codeberg.org answers every Worker-egress
+// request 403 text/plain "Access denied." while direct requests
+// answer 200 (census74/80: 61 hosts, codeberg the only exact match),
+// and opendev.org answers Worker egress with an Anubis deny page
+// (200 text/html, stable error code, no PoW; q-0076/78/79/80). The
+// fixed text alone has no discriminating power (auth walls, geo/legal
+// and account-state 403s use the same words), so any-host
+// generalization was rejected: registration requires the same
+// differential evidence. For HTML navigations only, replace the exact
+// refusal with an explanation + direct link, keeping the upstream
+// status so nothing mistakes it for the real page. Subresources,
+// non-GET, other hosts/ports and any other body pass through
+// untouched (fail-open). Fresh headers only: upstream
+// Set-Cookie/ETag/Location must not ride onto the synthetic page, and
+// no-store+Vary keeps it from alternating with the raw refusal under
+// one proxy URL in any cache. (pi critique adopted.)
 function bpEscapeHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -128,18 +132,11 @@ function bpIsHtmlNavigation(req) {
   }
   return false;
 }
-async function bpCodebergDeniedPage(req, res, targetUrl) {
-  if (req.method !== "GET" || res.status !== 403) return null;
-  let tu;
-  try { tu = new URL(targetUrl); } catch { return null; }
-  if (tu.hostname !== "codeberg.org" || tu.port) return null;
-  if (tu.protocol !== "https:" && tu.protocol !== "http:") return null;
-  if (!bpIsHtmlNavigation(req)) return null;
-  if (!(res.headers.get("Content-Type") || "").toLowerCase().startsWith("text/plain")) return null;
+// Bounded clone read: body string, or null on overflow/read failure
+// (a failed read must never break the original response).
+async function bpReadBodyUpTo(res, limit) {
   const cl = Number(res.headers.get("Content-Length"));
-  if (Number.isFinite(cl) && cl > 14) return null;
-  // Bounded clone read: exact 14-byte body or pass through, and a
-  // failed read must never break the original response.
+  if (Number.isFinite(cl) && cl > limit) return null;
   let body = "";
   try {
     const reader = res.clone().body.getReader();
@@ -147,28 +144,32 @@ async function bpCodebergDeniedPage(req, res, targetUrl) {
       const { done, value } = await reader.read();
       if (done) break;
       body += new TextDecoder().decode(value);
-      if (body.length > 14) { reader.cancel().catch(() => {}); return null; }
+      if (body.length > limit) { reader.cancel().catch(() => {}); return null; }
     }
   } catch { return null; }
-  if (body !== "Access denied.") return null;
+  return body;
+}
+function bpDeniedPage(tu, status, title, observation) {
   tu.searchParams.delete(CONFIG.PARAM_BPV);
   tu.searchParams.delete(CONFIG.PARAM_TARGET);
   tu.searchParams.delete(CONFIG.PARAM_FALLBACK);
+  tu.username = ""; tu.password = "";
   const direct = bpEscapeHtml(tu.href);
   // Display origin+path only: query/fragment may carry tokens.
   const shown = bpEscapeHtml(tu.origin + tu.pathname);
   const html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-    "<title>Codeberg refused this proxied request</title>" +
+    "<title>" + title + "</title>" +
     "<style>body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:38rem;padding:0 1rem;line-height:1.6}" +
     "code{word-break:break-all}</style></head><body>" +
-    "<h1>Codeberg refused this proxied request</h1>" +
-    "<p>Through BunProxy, codeberg.org returned <strong>403 Access denied.</strong> " +
-    "BunProxy cannot fetch this page for you; opening it directly may work:</p>" +
-    "<p><a href=\"" + direct + "\" target=\"_top\" rel=\"noopener noreferrer\">Open it directly on Codeberg</a></p>" +
+    "<h1>" + title + "</h1>" +
+    "<p>" + observation +
+    " BunProxy cannot fetch this page for you; opening it directly may work:</p>" +
+    "<p><a href=\"" + direct + "\" target=\"_top\" rel=\"noopener noreferrer\">Open it directly on " +
+    bpEscapeHtml(tu.hostname) + "</a></p>" +
     "<p><code>" + shown + "</code></p>" +
     "</body></html>";
-  return new Response(html, { status: 403, headers: {
+  return new Response(html, { status, headers: {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "private, no-store",
     "CDN-Cache-Control": "no-store",
@@ -177,6 +178,36 @@ async function bpCodebergDeniedPage(req, res, targetUrl) {
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
   }});
+}
+async function bpUpstreamDeniedPage(req, res, targetUrl) {
+  if (req.method !== "GET") return null;
+  let tu;
+  try { tu = new URL(targetUrl); } catch { return null; }
+  if (tu.port) return null;
+  if (tu.protocol !== "https:" && tu.protocol !== "http:") return null;
+  if (!bpIsHtmlNavigation(req)) return null;
+  const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+  if (tu.hostname === "codeberg.org") {
+    if (res.status !== 403 || !ct.startsWith("text/plain")) return null;
+    if (await bpReadBodyUpTo(res, 14) !== "Access denied.") return null;
+    return bpDeniedPage(tu, 403, "Codeberg refused this proxied request",
+      "Through BunProxy, codeberg.org returned <strong>403 Access denied.</strong>");
+  }
+  if (tu.hostname === "opendev.org") {
+    // Anubis egress deny: 200 HTML, exactly one error-code sentence
+    // (en/ja), Oh noes! title, never the PoW challenge page.
+    if (res.status !== 200 || !ct.startsWith("text/html")) return null;
+    const body = await bpReadBodyUpTo(res, 16384);
+    if (body === null) return null;
+    if (!body.includes("Oh noes!") || !body.includes("Anubis")) return null;
+    if (body.includes("Making sure you")) return null;
+    const codes = [...body.matchAll(/(?:Access Denied: error code|アクセス拒否[:：] ?エラーコード) ([0-9a-f]{16})\./g)];
+    if (codes.length !== 1) return null;
+    return bpDeniedPage(tu, 200, "opendev.org refused this proxied request",
+      "Through BunProxy, opendev.org returned an <strong>Anubis access-denied page</strong> (error code " +
+      codes[0][1] + ").");
+  }
+  return null;
 }
 function bpB64UrlEncode(str) {
   const bytes = new TextEncoder().encode(str);
@@ -3728,7 +3759,7 @@ var index_default = {
           }
         } catch {}
       }
-      const deniedPage = await bpCodebergDeniedPage(req, res, targetUrl);
+      const deniedPage = await bpUpstreamDeniedPage(req, res, targetUrl);
       if (deniedPage) return deniedPage;
       return ContentRewriter.transform(res, targetUrl, url.searchParams.get(CONFIG.PARAM_BPV), isTopDoc, secDest);
     } catch (e) {
