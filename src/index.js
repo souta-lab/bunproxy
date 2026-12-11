@@ -2770,6 +2770,192 @@ const BP_LANGS = {
     button: "Entsperren", tip: "Füge die vollständige URL der Website ein, inklusive https://.",
     mirrorsH: "Blockiert? Spiegel probieren", faqH: "Häufige Fragen" }
 };
+// Landing-page body copy per language. English is the source text;
+// other languages are written around the local search intent
+// (proxy / unblock / school filter), not word-for-word filler.
+const BP_BODY = {
+  en: {
+    howH: "How it works",
+    steps: [
+      ["Paste a URL", "Enter the address of the blocked website in the box above."],
+      ["We fetch it for you", "BunProxy loads the page from Cloudflare's edge and rewrites its links, forms and cookies so they keep working inside the proxy."],
+      ["Browse freely", "The site opens in the same tab. To your network, you are only visiting BunProxy."]
+    ],
+    whyH: "Why BunProxy",
+    features: [
+      ["Handles messy URLs", "Complex URLs, redirects and query strings are parsed and normalized, so those links keep working here."],
+      ["Cookies & forms keep working", "Cookies are relayed through the proxy and stored only in your own browser, and forms are rewritten to submit through BunProxy — so many login-style sites stay usable."],
+      ["Scripts stay in the proxy", "A lightweight client script rewrites page requests as you browse, keeping you inside the proxy instead of leaking back to the original site."],
+      ["Built on web standards", "Implemented entirely with web-standard APIs — minimal code, minimal dependencies, nothing extra running in between."],
+      ["Minimal by design", "The whole service is a single file. Lightweight, fast, and easy to audit on GitHub."],
+      ["Powered by Cloudflare Workers", "Runs on Cloudflare Workers at the edge, close to you — not on a single crowded proxy server."]
+    ],
+    faq: [
+      ["Is BunProxy really free?", "Yes. There is no sign-up, no premium tier and no install. Paste a URL and go."],
+      ["Does it work at school or on a Chromebook?", "BunProxy runs entirely in the browser — no extensions, no downloads, no admin rights — so it works on Chromebooks and locked-down school or work PCs, as long as this site itself is reachable. If this address ever gets blocked, try one of the mirror addresses below."],
+      ["What does BunProxy log?", "BunProxy has no accounts and does not store your browsing history or the URLs you visit in a database. Cookies from sites you visit are stored only in your own browser's local storage, never on our side. Requests do pass through Cloudflare's network to fetch pages, where standard delivery and security processing applies."],
+      ["Is it safe?", "Traffic between you and BunProxy is encrypted with HTTPS. Like any free web proxy, though, it is best for everyday browsing — please do not use it for banking, password managers or other highly sensitive accounts."],
+      ["Why doesn't a site load?", "Some sites actively detect and block proxies. Video streaming services such as YouTube block web proxies, so video playback usually will not work here. If a page fails, try again later or try a mirror below."]
+    ],
+    mirrorsP: "BunProxy runs at several addresses. If one is blocked on your network, try another — they all open the same service.",
+    mirrorsMore: ["More addresses (rotating daily): ", "BunProxy mirrors", ". Want to help? ", "Run your own mirror", " on your domain — it takes one deploy."],
+    status: ["Status:", "Some advanced protocol extensions (ALPN/HSTS) are intentionally disabled, and HTTP/3 / QUIC are not supported yet. Many major websites work, though some sites actively block proxies. Found a problem? Report it on GitHub: "],
+    footerTools: ["More free browser tools: ", "URL parser", "HTTP status codes", "all tools at s0u7a.net"],
+    operated: "This mirror{name} is operated by {owner}{contact}.",
+    abuse: " — abuse contact: "
+  },
+  ja: {
+    howH: "使い方",
+    steps: [
+      ["URLを貼る", "ブロックされたサイトのアドレスを、上の欄に入力してください。"],
+      ["代わりに取得します", "BunProxyがCloudflareのエッジからページを読み込み、リンク・フォーム・Cookieをプロキシ内で動くよう書き換えます。"],
+      ["そのまま閲覧", "サイトは同じタブで開きます。ネットワーク側からは、BunProxyを見ているようにしか見えません。"]
+    ],
+    whyH: "BunProxyが選ばれる理由",
+    features: [
+      ["複雑なURLにも対応", "リダイレクトやクエリ文字列を含むURLも解析・正規化するので、リンクがそのまま使えます。"],
+      ["Cookieとフォームが使える", "Cookieはプロキシ経由で中継され、保存先はあなたのブラウザ内だけです。フォームもBunProxy経由で送信されるよう書き換えるので、ログインが必要なサイトも多く使えます。"],
+      ["スクリプトもプロキシ内に", "軽量なクライアントスクリプトが閲覧中のリクエストを書き換え、元のサイトへ漏れ戻らずプロキシ内に留まります。"],
+      ["Web標準で実装", "Web標準APIだけで実装しています。余計な依存関係がなく、間に入るものも最小限です。"],
+      ["シンプルな設計", "サービス全体が1ファイルです。軽くて速く、GitHubで中身を確認できます。"],
+      ["Cloudflare Workersで動作", "混雑した単一のプロキシサーバーではなく、あなたの近くにあるCloudflareのエッジで動きます。"]
+    ],
+    faq: [
+      ["本当に無料ですか？", "はい。登録も有料プランもインストールもありません。URLを貼るだけです。"],
+      ["学校やChromebookでも使えますか？", "BunProxyはブラウザだけで動きます。拡張機能もダウンロードも管理者権限も不要なので、Chromebookや制限の厳しい学校・職場のPCでも、このサイト自体に届く限り使えます。このアドレスがブロックされたら、下のミラーアドレスを試してください。"],
+      ["何が記録されますか？", "アカウントはなく、閲覧履歴や訪問したURLをデータベースに保存しません。訪問先サイトのCookieはあなたのブラウザのローカルストレージにだけ保存され、こちら側には残りません。ページ取得のリクエストはCloudflareのネットワークを通り、通常の配信・セキュリティ処理が適用されます。"],
+      ["安全ですか？", "あなたとBunProxyの間の通信はHTTPSで暗号化されます。ただ、無料Webプロキシ全般と同じく日常の閲覧向けです。銀行やパスワードマネージャーなど、特に重要なアカウントには使わないでください。"],
+      ["サイトが開けないのはなぜですか？", "一部のサイトはプロキシを検出してブロックします。YouTubeなどの動画配信サービスはWebプロキシをブロックするため、動画再生は通常できません。開けない場合は、時間をおくか下のミラーを試してください。"]
+    ],
+    mirrorsP: "BunProxyは複数のアドレスで動いています。1つがあなたのネットワークでブロックされていたら、別のアドレスを試してください。どれも同じサービスです。",
+    mirrorsMore: ["その他のアドレス（毎日入れ替わります）: ", "BunProxyミラー一覧", "。協力してくれる人は、自分のドメインで", "ミラーを立てる", "ことができます。デプロイ1回で完了します。"],
+    status: ["現在の状態:", "一部の高度なプロトコル拡張（ALPN/HSTS）は意図的に無効化しており、HTTP/3 / QUICにはまだ対応していません。多くの主要サイトは使えますが、プロキシを積極的にブロックするサイトもあります。問題を見つけたらGitHubで報告してください: "],
+    footerTools: ["無料ブラウザツール: ", "URLパーサー", "HTTPステータスコード", "s0u7a.netのツール一覧"],
+    operated: "このミラー{name}の運営者は{owner}です{contact}。",
+    abuse: "（通報先: {contact}）"
+  },
+  es: {
+    howH: "Cómo funciona",
+    steps: [
+      ["Pega una URL", "Escribe la dirección del sitio bloqueado en el cuadro de arriba."],
+      ["Lo cargamos por ti", "BunProxy carga la página desde la red de Cloudflare y reescribe sus enlaces, formularios y cookies para que sigan funcionando dentro del proxy."],
+      ["Navega sin bloqueos", "El sitio se abre en la misma pestaña. Para tu red, solo estás visitando BunProxy."]
+    ],
+    whyH: "Por qué BunProxy",
+    features: [
+      ["Maneja URLs complicadas", "Las URLs complejas, las redirecciones y los parámetros se analizan y normalizan, así que esos enlaces siguen funcionando aquí."],
+      ["Cookies y formularios funcionan", "Las cookies pasan por el proxy y se guardan solo en tu navegador, y los formularios se reescriben para enviarse a través de BunProxy, así que muchos sitios con inicio de sesión siguen siendo utilizables."],
+      ["Los scripts se quedan en el proxy", "Un script ligero reescribe las peticiones mientras navegas, manteniéndote dentro del proxy en lugar de volver al sitio original."],
+      ["Basado en estándares web", "Implementado solo con APIs estándar de la web: código mínimo, dependencias mínimas y nada extra en el medio."],
+      ["Mínimo por diseño", "Todo el servicio es un solo archivo. Ligero, rápido y fácil de auditar en GitHub."],
+      ["Con Cloudflare Workers", "Funciona en Cloudflare Workers, cerca de ti, no en un único servidor proxy saturado."]
+    ],
+    faq: [
+      ["¿BunProxy es realmente gratis?", "Sí. No hay registro, ni plan premium, ni nada que instalar. Pega una URL y listo."],
+      ["¿Funciona en la escuela o en un Chromebook?", "BunProxy funciona solo en el navegador: sin extensiones, sin descargas y sin permisos de administrador. Por eso funciona en Chromebooks y en PCs escolares o de trabajo muy restringidos, mientras este sitio sea accesible. Si esta dirección se bloquea, prueba una de las direcciones espejo de abajo."],
+      ["¿Qué registra BunProxy?", "BunProxy no tiene cuentas y no guarda tu historial ni las URLs que visitas en una base de datos. Las cookies de los sitios que visitas se guardan solo en el almacenamiento local de tu navegador, nunca de nuestro lado. Las peticiones sí pasan por la red de Cloudflare para cargar las páginas, donde se aplica el procesamiento habitual de entrega y seguridad."],
+      ["¿Es seguro?", "El tráfico entre tú y BunProxy va cifrado con HTTPS. Aun así, como cualquier proxy web gratis, es mejor para la navegación diaria: no lo uses para bancos, gestores de contraseñas ni cuentas especialmente sensibles."],
+      ["¿Por qué no carga un sitio?", "Algunos sitios detectan y bloquean los proxies activamente. Los servicios de video como YouTube bloquean los proxies web, así que la reproducción de video normalmente no funcionará aquí. Si una página falla, inténtalo más tarde o prueba un espejo de abajo."]
+    ],
+    mirrorsP: "BunProxy funciona en varias direcciones. Si una está bloqueada en tu red, prueba otra: todas abren el mismo servicio.",
+    mirrorsMore: ["Más direcciones (rotan a diario): ", "espejos de BunProxy", ". ¿Quieres ayudar? ", "Crea tu propio espejo", " en tu dominio: basta un despliegue."],
+    status: ["Estado:", "Algunas extensiones avanzadas de protocolo (ALPN/HSTS) están desactivadas a propósito, y HTTP/3 / QUIC aún no son compatibles. Muchos sitios importantes funcionan, aunque algunos bloquean los proxies activamente. ¿Encontraste un problema? Repórtalo en GitHub: "],
+    footerTools: ["Más herramientas gratis en el navegador: ", "analizador de URL", "códigos de estado HTTP", "todas las herramientas en s0u7a.net"],
+    operated: "Este espejo{name} lo opera {owner}{contact}.",
+    abuse: " — contacto de abuso: "
+  },
+  pt: {
+    howH: "Como funciona",
+    steps: [
+      ["Cole uma URL", "Digite o endereço do site bloqueado na caixa acima."],
+      ["Buscamos para você", "O BunProxy carrega a página pela rede da Cloudflare e reescreve links, formulários e cookies para que continuem funcionando dentro do proxy."],
+      ["Navegue sem bloqueio", "O site abre na mesma aba. Para a sua rede, você está visitando apenas o BunProxy."]
+    ],
+    whyH: "Por que o BunProxy",
+    features: [
+      ["Lida com URLs complicadas", "URLs complexas, redirecionamentos e parâmetros são analisados e normalizados, então esses links continuam funcionando aqui."],
+      ["Cookies e formulários funcionam", "Os cookies passam pelo proxy e ficam salvos só no seu navegador, e os formulários são reescritos para enviar pelo BunProxy — assim, muitos sites com login continuam utilizáveis."],
+      ["Scripts ficam no proxy", "Um script leve reescreve as requisições enquanto você navega, mantendo você dentro do proxy em vez de voltar ao site original."],
+      ["Feito com padrões da web", "Implementado só com APIs padrão da web: código mínimo, dependências mínimas e nada extra no caminho."],
+      ["Mínimo por design", "O serviço inteiro é um único arquivo. Leve, rápido e fácil de auditar no GitHub."],
+      ["Com Cloudflare Workers", "Roda no Cloudflare Workers, perto de você — não em um único servidor proxy lotado."]
+    ],
+    faq: [
+      ["O BunProxy é realmente grátis?", "Sim. Não há cadastro, plano premium nem instalação. Cole uma URL e pronto."],
+      ["Funciona na escola ou no Chromebook?", "O BunProxy roda só no navegador — sem extensões, sem downloads e sem permissões de administrador. Por isso funciona em Chromebooks e PCs bem restritos da escola ou do trabalho, enquanto este site estiver acessível. Se este endereço for bloqueado, tente um dos espelhos abaixo."],
+      ["O que o BunProxy registra?", "O BunProxy não tem contas e não guarda seu histórico nem as URLs que você visita em um banco de dados. Os cookies dos sites visitados ficam só no armazenamento local do seu navegador, nunca do nosso lado. As requisições passam pela rede da Cloudflare para carregar as páginas, onde vale o processamento comum de entrega e segurança."],
+      ["É seguro?", "O tráfego entre você e o BunProxy é criptografado com HTTPS. Mesmo assim, como qualquer proxy web grátis, ele é melhor para a navegação do dia a dia — não use para bancos, gerenciadores de senhas ou contas muito sensíveis."],
+      ["Por que um site não carrega?", "Alguns sites detectam e bloqueiam proxies ativamente. Serviços de vídeo como o YouTube bloqueiam proxies web, então a reprodução de vídeo normalmente não funciona aqui. Se uma página falhar, tente mais tarde ou use um espelho abaixo."]
+    ],
+    mirrorsP: "O BunProxy funciona em vários endereços. Se um estiver bloqueado na sua rede, tente outro — todos abrem o mesmo serviço.",
+    mirrorsMore: ["Mais endereços (rodízio diário): ", "espelhos do BunProxy", ". Quer ajudar? ", "Crie seu próprio espelho", " no seu domínio — é um único deploy."],
+    status: ["Status:", "Algumas extensões avançadas de protocolo (ALPN/HSTS) estão desativadas de propósito, e HTTP/3 / QUIC ainda não são suportados. Muitos sites importantes funcionam, embora alguns bloqueiem proxies ativamente. Achou um problema? Reporte no GitHub: "],
+    footerTools: ["Mais ferramentas grátis no navegador: ", "analisador de URL", "códigos de status HTTP", "todas as ferramentas em s0u7a.net"],
+    operated: "Este espelho{name} é operado por {owner}{contact}.",
+    abuse: " — contato para abuso: "
+  },
+  fr: {
+    howH: "Comment ça marche",
+    steps: [
+      ["Collez une URL", "Entrez l'adresse du site bloqué dans le champ ci-dessus."],
+      ["On la charge pour vous", "BunProxy charge la page depuis le réseau Cloudflare et réécrit ses liens, formulaires et cookies pour qu'ils continuent de fonctionner dans le proxy."],
+      ["Naviguez librement", "Le site s'ouvre dans le même onglet. Pour votre réseau, vous ne visitez que BunProxy."]
+    ],
+    whyH: "Pourquoi BunProxy",
+    features: [
+      ["Gère les URL compliquées", "Les URL complexes, redirections et paramètres sont analysés et normalisés, donc ces liens continuent de fonctionner ici."],
+      ["Cookies et formulaires fonctionnent", "Les cookies transitent par le proxy et ne sont stockés que dans votre navigateur, et les formulaires sont réécrits pour être envoyés via BunProxy — beaucoup de sites avec connexion restent donc utilisables."],
+      ["Les scripts restent dans le proxy", "Un script léger réécrit les requêtes pendant la navigation, pour vous garder dans le proxy au lieu de revenir au site d'origine."],
+      ["Basé sur les standards du web", "Implémenté uniquement avec les API standard du web : code minimal, dépendances minimales, rien de superflu entre les deux."],
+      ["Minimal par conception", "Tout le service tient en un seul fichier. Léger, rapide et facile à auditer sur GitHub."],
+      ["Propulsé par Cloudflare Workers", "Tourne sur Cloudflare Workers, près de chez vous — pas sur un seul serveur proxy surchargé."]
+    ],
+    faq: [
+      ["BunProxy est-il vraiment gratuit ?", "Oui. Pas d'inscription, pas d'offre premium, rien à installer. Collez une URL et c'est parti."],
+      ["Ça marche à l'école ou sur un Chromebook ?", "BunProxy fonctionne entièrement dans le navigateur — sans extension, sans téléchargement, sans droits d'administrateur. Il marche donc sur Chromebook et sur les PC d'école ou de travail très verrouillés, tant que ce site reste accessible. Si cette adresse est bloquée un jour, essayez un des miroirs ci-dessous."],
+      ["Qu'est-ce que BunProxy enregistre ?", "BunProxy n'a pas de comptes et ne stocke ni votre historique ni les URL visitées dans une base de données. Les cookies des sites visités ne sont stockés que dans le stockage local de votre navigateur, jamais de notre côté. Les requêtes passent par le réseau Cloudflare pour charger les pages, où s'applique le traitement habituel de diffusion et de sécurité."],
+      ["Est-ce sûr ?", "Le trafic entre vous et BunProxy est chiffré en HTTPS. Comme tout proxy web gratuit, il convient surtout à la navigation quotidienne — ne l'utilisez pas pour la banque, les gestionnaires de mots de passe ou les comptes très sensibles."],
+      ["Pourquoi un site ne se charge-t-il pas ?", "Certains sites détectent et bloquent activement les proxies. Les services vidéo comme YouTube bloquent les proxies web, donc la lecture vidéo ne fonctionnera généralement pas ici. Si une page échoue, réessayez plus tard ou essayez un miroir ci-dessous."]
+    ],
+    mirrorsP: "BunProxy fonctionne à plusieurs adresses. Si l'une est bloquée sur votre réseau, essayez-en une autre — elles ouvrent toutes le même service.",
+    mirrorsMore: ["Plus d'adresses (rotation quotidienne) : ", "miroirs BunProxy", ". Vous voulez aider ? ", "Lancez votre propre miroir", " sur votre domaine — un seul déploiement suffit."],
+    status: ["État :", "Certaines extensions de protocole avancées (ALPN/HSTS) sont volontairement désactivées, et HTTP/3 / QUIC ne sont pas encore pris en charge. Beaucoup de grands sites fonctionnent, même si certains bloquent activement les proxies. Un problème ? Signalez-le sur GitHub : "],
+    footerTools: ["Plus d'outils gratuits dans le navigateur : ", "analyseur d'URL", "codes de statut HTTP", "tous les outils sur s0u7a.net"],
+    operated: "Ce miroir{name} est exploité par {owner}{contact}.",
+    abuse: " — contact abus : "
+  },
+  de: {
+    howH: "So funktioniert es",
+    steps: [
+      ["URL einfügen", "Gib die Adresse der blockierten Website in das Feld oben ein."],
+      ["Wir laden sie für dich", "BunProxy lädt die Seite über Cloudflares Edge-Netz und schreibt Links, Formulare und Cookies so um, dass sie im Proxy weiter funktionieren."],
+      ["Frei surfen", "Die Website öffnet sich im selben Tab. Für dein Netzwerk besuchst du nur BunProxy."]
+    ],
+    whyH: "Warum BunProxy",
+    features: [
+      ["Kommt mit schwierigen URLs klar", "Komplexe URLs, Weiterleitungen und Query-Strings werden geparst und normalisiert, damit diese Links hier weiter funktionieren."],
+      ["Cookies & Formulare funktionieren", "Cookies werden durch den Proxy weitergegeben und nur in deinem Browser gespeichert, und Formulare werden so umgeschrieben, dass sie über BunProxy senden — viele Websites mit Login bleiben so nutzbar."],
+      ["Skripte bleiben im Proxy", "Ein leichtes Client-Skript schreibt Anfragen beim Surfen um und hält dich im Proxy, statt zum Original zurückzulecken."],
+      ["Auf Webstandards gebaut", "Nur mit Webstandard-APIs umgesetzt — minimaler Code, minimale Abhängigkeiten, nichts Überflüssiges dazwischen."],
+      ["Minimal im Design", "Der ganze Dienst ist eine einzige Datei. Leicht, schnell und auf GitHub leicht zu prüfen."],
+      ["Mit Cloudflare Workers", "Läuft auf Cloudflare Workers am Edge, nah bei dir — nicht auf einem einzelnen überfüllten Proxy-Server."]
+    ],
+    faq: [
+      ["Ist BunProxy wirklich kostenlos?", "Ja. Keine Anmeldung, kein Premium-Tarif, keine Installation. URL einfügen und los."],
+      ["Funktioniert es in der Schule oder auf einem Chromebook?", "BunProxy läuft komplett im Browser — keine Erweiterungen, keine Downloads, keine Admin-Rechte. Deshalb funktioniert es auf Chromebooks und stark eingeschränkten Schul- oder Arbeits-PCs, solange diese Seite selbst erreichbar ist. Falls diese Adresse einmal blockiert wird, probiere eine der Spiegel-Adressen unten."],
+      ["Was protokolliert BunProxy?", "BunProxy hat keine Konten und speichert weder deinen Verlauf noch die besuchten URLs in einer Datenbank. Cookies besuchter Websites werden nur im lokalen Speicher deines Browsers abgelegt, nie bei uns. Anfragen laufen zum Laden der Seiten über Cloudflares Netzwerk, wo die übliche Auslieferungs- und Sicherheitsverarbeitung gilt."],
+      ["Ist es sicher?", "Der Verkehr zwischen dir und BunProxy ist per HTTPS verschlüsselt. Wie jeder kostenlose Web-Proxy eignet er sich aber vor allem fürs alltägliche Surfen — bitte nicht für Banking, Passwortmanager oder andere besonders sensible Konten nutzen."],
+      ["Warum lädt eine Website nicht?", "Manche Websites erkennen und blockieren Proxys aktiv. Video-Dienste wie YouTube blockieren Web-Proxys, daher funktioniert Videowiedergabe hier meist nicht. Wenn eine Seite fehlschlägt, versuche es später noch einmal oder nimm einen Spiegel unten."]
+    ],
+    mirrorsP: "BunProxy läuft unter mehreren Adressen. Ist eine in deinem Netzwerk blockiert, probiere eine andere — alle öffnen denselben Dienst.",
+    mirrorsMore: ["Weitere Adressen (täglicher Wechsel): ", "BunProxy-Spiegel", ". Willst du helfen? ", "Betreibe deinen eigenen Spiegel", " auf deiner Domain — ein Deploy genügt."],
+    status: ["Status:", "Einige fortgeschrittene Protokoll-Erweiterungen (ALPN/HSTS) sind absichtlich deaktiviert, und HTTP/3 / QUIC werden noch nicht unterstützt. Viele große Websites funktionieren, manche blockieren Proxys aber aktiv. Problem gefunden? Melde es auf GitHub: "],
+    footerTools: ["Mehr kostenlose Browser-Tools: ", "URL-Parser", "HTTP-Statuscodes", "alle Tools auf s0u7a.net"],
+    operated: "Dieser Spiegel{name} wird von {owner} betrieben{contact}.",
+    abuse: " — Missbrauchskontakt: "
+  }
+};
+
 function bpLang(env, url) {
   const seg = url ? url.pathname.split("/")[1] : "";
   if (BP_LANGS[seg]) return seg;
@@ -2821,6 +3007,7 @@ function serveRoot(env, url) {
   const bpM = bpMirrorInfo(env, url);
   const bpL = bpLang(env, url);
   const bpT = BP_LANGS[bpL];
+  const bpB = BP_BODY[bpL] || BP_BODY.en;
   const bpTitle = bpM.title || (bpM.name ? `${bpM.name} — ${bpT.title}` : bpT.title);
   const bpTagline = bpM.tagline || bpT.tagline;
   const bpAccentColor = bpAccent(env, url);
@@ -2838,10 +3025,11 @@ ${bpHreflang(env)}
       <meta property="og:title" content="${bpEscapeHtml(bpTitle)}" />
       <meta property="og:description" content="${bpT.desc}" />
       <meta property="og:url" content="${bpM.official}${bpLangPath(bpL)}" />
+      <meta property="og:locale" content="${{en:"en_US",ja:"ja_JP",es:"es_ES",pt:"pt_BR",fr:"fr_FR",de:"de_DE"}[bpL]}" />
       <meta name="twitter:card" content="summary" />
       <link rel="icon" href="/favicon.svg" type="image/svg+xml">
       <script type="application/ld+json">
-        {"@context": "https://schema.org", "@type": "WebSite", "name": "BunProxy", "url": "https://bunproxy.s0u7a.f5.si/", "description": "Free web proxy to unblock any website. No sign-up, no install."}
+        {"@context": "https://schema.org", "@type": "WebSite", "name": "BunProxy", "url": "${bpM.official}${bpLangPath(bpL)}", "inLanguage": "${bpL}", "description": ${JSON.stringify(bpT.desc)}}
       </script>
       <style>
         :root {
@@ -3041,101 +3229,54 @@ ${bpHreflang(env)}
         </div>
 
         <section>
-            <h2>How it works</h2>
+            <h2>${bpB.howH}</h2>
             <div class="steps">
-                <div class="step">
-                    <span class="num">STEP 1</span>
-                    <h3>Paste a URL</h3>
-                    <p>Enter the address of the blocked website in the box above.</p>
-                </div>
-                <div class="step">
-                    <span class="num">STEP 2</span>
-                    <h3>We fetch it for you</h3>
-                    <p>BunProxy loads the page from Cloudflare's edge and rewrites its links, forms and cookies so they keep working inside the proxy.</p>
-                </div>
-                <div class="step">
-                    <span class="num">STEP 3</span>
-                    <h3>Browse freely</h3>
-                    <p>The site opens in the same tab. To your network, you are only visiting BunProxy.</p>
-                </div>
+${bpB.steps.map(([h, t], i) => `                <div class="step">
+                    <span class="num">STEP ${i + 1}</span>
+                    <h3>${bpEscapeHtml(h)}</h3>
+                    <p>${bpEscapeHtml(t)}</p>
+                </div>`).join("\n")}
             </div>
         </section>
 
         <section>
-            <h2>Why BunProxy</h2>
+            <h2>${bpB.whyH}</h2>
             <div class="features">
-                <div class="feature-card">
-                    <h3>Handles messy URLs</h3>
-                    <p>Complex URLs, redirects and query strings are parsed and normalized, so those links keep working here.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Cookies &amp; forms keep working</h3>
-                    <p>Cookies are relayed through the proxy and stored only in your own browser, and forms are rewritten to submit through BunProxy — so many login-style sites stay usable.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Scripts stay in the proxy</h3>
-                    <p>A lightweight client script rewrites page requests as you browse, keeping you inside the proxy instead of leaking back to the original site.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Built on web standards</h3>
-                    <p>Implemented entirely with web-standard APIs — minimal code, minimal dependencies, nothing extra running in between.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Minimal by design</h3>
-                    <p>The whole service is a single file. Lightweight, fast, and easy to audit on GitHub.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Powered by Cloudflare Workers</h3>
-                    <p>Runs on Cloudflare Workers at the edge, close to you — not on a single crowded proxy server.</p>
-                </div>
+${bpB.features.map(([h, t]) => `                <div class="feature-card">
+                    <h3>${bpEscapeHtml(h)}</h3>
+                    <p>${bpEscapeHtml(t)}</p>
+                </div>`).join("\n")}
             </div>
         </section>
 
         <section>
             <h2>${bpT.faqH}</h2>
             <div class="faq">
-                <details>
-                    <summary>Is BunProxy really free?</summary>
-                    <p>Yes. There is no sign-up, no premium tier and no install. Paste a URL and go.</p>
-                </details>
-                <details>
-                    <summary>Does it work at school or on a Chromebook?</summary>
-                    <p>BunProxy runs entirely in the browser — no extensions, no downloads, no admin rights — so it works on Chromebooks and locked-down school or work PCs, as long as this site itself is reachable. If this address ever gets blocked, try one of the mirror addresses below.</p>
-                </details>
-                <details>
-                    <summary>What does BunProxy log?</summary>
-                    <p>BunProxy has no accounts and does not store your browsing history or the URLs you visit in a database. Cookies from sites you visit are stored only in your own browser's local storage, never on our side. Requests do pass through Cloudflare's network to fetch pages, where standard delivery and security processing applies.</p>
-                </details>
-                <details>
-                    <summary>Is it safe?</summary>
-                    <p>Traffic between you and BunProxy is encrypted with HTTPS. Like any free web proxy, though, it is best for everyday browsing — please do not use it for banking, password managers or other highly sensitive accounts.</p>
-                </details>
-                <details>
-                    <summary>Why doesn't a site load?</summary>
-                    <p>Some sites actively detect and block proxies. Video streaming services such as YouTube block web proxies, so video playback usually will not work here. If a page fails, try again later or try a mirror below.</p>
-                </details>
+${bpB.faq.map(([q, a]) => `                <details>
+                    <summary>${bpEscapeHtml(q)}</summary>
+                    <p>${bpEscapeHtml(a)}</p>
+                </details>`).join("\n")}
             </div>
         </section>
 
         <div class="mirrors">
             <h2>${bpT.mirrorsH}</h2>
-            <p>BunProxy runs at several addresses. If one is blocked on your network, try another — they all open the same service.</p>
+            <p>${bpB.mirrorsP}</p>
             <ul>
 ${bpMirrorListItems()}
             </ul>
-            <p>More addresses (rotating daily): <a href="${bpM.official}/mirrors">BunProxy mirrors</a>. Want to help? <a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">Run your own mirror</a> on your domain — it takes one deploy.</p>
+            <p>${bpB.mirrorsMore[0]}<a href="${bpM.official}/mirrors">${bpB.mirrorsMore[1]}</a>${bpB.mirrorsMore[2]}<a href="https://github.com/souta-lab/bunproxy/blob/master/docs/MIRROR.md">${bpB.mirrorsMore[3]}</a>${bpB.mirrorsMore[4]}</p>
         </div>
 
         <div class="limitations">
-            <p><strong>Status:</strong> Some advanced protocol extensions (ALPN/HSTS) are intentionally disabled, and HTTP/3 / QUIC are not supported yet. Many major websites work, though some sites actively block proxies. Found a problem? Report it on GitHub: <a href="https://github.com/souta-lab/bunproxy">souta-lab/bunproxy</a></p>
-            <p lang="ja">BunProxy は無料の Web プロキシです。学校や職場でブロックされたサイトも、URL を貼るだけで開ける場合があります。登録不要・インストール不要。日本語の説明は GitHub の README を見てね。</p>
+            <p><strong>${bpB.status[0]}</strong> ${bpB.status[1]}<a href="https://github.com/souta-lab/bunproxy">souta-lab/bunproxy</a></p>
         </div>
 
         <footer>
             <p><a href="${bpM.official}/">BunProxy official</a> — © <a href="https://github.com/souta-lab" target="_blank">souta-lab</a> · <a href="https://github.com/souta-lab/bunproxy">BunProxy on GitHub</a> · <a href="${bpM.official}/mirrors">Mirrors</a></p>
             <p>${bpLangLinks(env, bpL)}</p>
-            <p>More free browser tools: <a href="https://s0u7a.net/en/tools/url-parser">URL parser</a> · <a href="https://s0u7a.net/en/tools/http-status">HTTP status codes</a> · <a href="https://s0u7a.net/en/tools">all tools at s0u7a.net</a></p>
-            ${bpM.name || bpM.owner ? `<p>This mirror${bpM.name ? ` (${bpEscapeHtml(bpM.name)})` : ""} is operated by ${bpEscapeHtml(bpM.owner || "a community volunteer")}${bpM.contact ? ` — abuse contact: ${bpEscapeHtml(bpM.contact)}` : ""}.</p>` : ""}
+            <p>${bpB.footerTools[0]}<a href="https://s0u7a.net/en/tools/url-parser">${bpB.footerTools[1]}</a> · <a href="https://s0u7a.net/en/tools/http-status">${bpB.footerTools[2]}</a> · <a href="https://s0u7a.net/en/tools">${bpB.footerTools[3]}</a></p>
+            ${bpM.name || bpM.owner ? `<p>${bpB.operated.replace("{name}", bpM.name ? ` (${bpEscapeHtml(bpM.name)})` : "").replace("{owner}", bpEscapeHtml(bpM.owner || "a community volunteer")).replace("{contact}", bpM.contact ? (bpB.abuse.includes("{contact}") ? bpB.abuse.replace("{contact}", bpEscapeHtml(bpM.contact)) : bpB.abuse + bpEscapeHtml(bpM.contact)) : "")}</p>` : ""}
         </footer>
       </div>
     </body>
