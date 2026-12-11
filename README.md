@@ -30,6 +30,14 @@ Cloudflare Workers 上で動く Web プロキシ。本命は `bunproxy.s0u7a.f5.
 
 ```sh
 bunx wrangler deploy --config wrangler.jsonc
+
+After deploying, notify IndexNow (Bing/Yandex/Seznam/Naver) about the official pages:
+
+```sh
+node scripts/indexnow-submit.mjs
+```
+
+Or do both in one step: `node scripts/deploy.mjs`. Only the official sitemap URLs are ever submitted — proxied paths and unpublished reserve mirrors are never included.
 ```
 
 | 項目 | 値 |

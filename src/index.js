@@ -2645,6 +2645,22 @@ function serveOverride(req) {
 // MIRROR_OWNER, MIRROR_CONTACT (abuse contact), OFFICIAL_URL.
 const BP_VERSION = "1.0.0";
 const BP_OFFICIAL_DEFAULT = "https://bunproxy.s0u7a.f5.si";
+// IndexNow ownership key for the official host. The key is public by
+// design: it is served at /<key>.txt as proof of host ownership, and
+// scripts/indexnow-submit.mjs sends the sitemap URLs with it after
+// each deploy. Only the official host serves the default key, so
+// mirrors do not share this fingerprint; an operator submitting
+// their own host sets INDEXNOW_KEY to their own key instead.
+const BP_INDEXNOW_KEY = "0c0a5c14d28ed49265af2b5e4476c515";
+function serveIndexNowKey(env, url) {
+  const envKey = (env && typeof env.INDEXNOW_KEY === "string" && /^[A-Za-z0-9-]{8,128}$/.test(env.INDEXNOW_KEY.trim()))
+    ? env.INDEXNOW_KEY.trim() : null;
+  const key = envKey || BP_INDEXNOW_KEY;
+  if (url.pathname !== "/" + key + ".txt") return null;
+  if (!envKey && url.hostname !== new URL(bpOfficial(env)).hostname)
+    return new Response("Not found\n", { status: 404, headers: { "Content-Type": "text/plain" } });
+  return new Response(key + "\n", { headers: { "Content-Type": "text/plain; charset=UTF-8", "Cache-Control": "public, max-age=3600" } });
+}
 // Distribution tiers (docs/MIRROR.md "Not getting blocklisted all at
 // once"): only "official" + "listed" mirrors live in this public
 // registry. Reserve mirrors are NEVER committed or served: they sit
@@ -3354,6 +3370,8 @@ var index_default = {
     if (url.pathname === "/mirrors") return serveMirrors(env, url);
     if (url.pathname === "/mirrors.json") return new Response(JSON.stringify({ official: bpOfficial(env), mirrors: bpPublicMirrors(), note: "Rotating daily subset of the listed pool; reserve mirrors are never published." }, null, 2), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
     if (url.pathname === "/.well-known/bunproxy.json" || url.pathname === "/api/health") return bpHealth(env, url);
+    const bpKeyRes = serveIndexNowKey(env, url);
+    if (bpKeyRes) return bpKeyRes;
     if (url.pathname === "/robots.txt") return serveRobots(env, url);
     if (url.pathname === "/sitemap.xml") return serveSitemap(env, url);
     if (url.pathname === "/badge.svg") return serveBadge();
