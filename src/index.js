@@ -121,6 +121,42 @@ function bpRetryTypeOk(ext, status, ctRaw) {
     case "gltf":
       return ct.startsWith("model/") || ct === "application/octet-stream" ||
         ct === "application/json";
+    // Text family (q-bunproxy-promo-0075): bp_base README.md/LICENSE.txt
+    // 404d because the retry入口 regex had no text exts at all. CT is
+    // enumerated per ext (text/* wholesale would admit text/css/js
+    // catch-alls; text/html already rejected above). Raw hosts serve
+    // these as text/plain (gitea/gitlab/bitbucket/ghraw measured);
+    // octet-stream only where the body sniff has structure to check
+    // (xml/csv/tsv/srt/vtt), never for md/txt/yaml/toml whose body is
+    // "just text" and cannot gate a binary catch-all.
+    case "md":
+    case "markdown":
+      return ct === "text/plain" || ct === "text/markdown" || ct === "text/x-markdown";
+    case "txt":
+      return ct === "text/plain";
+    case "csv":
+      return ct === "text/csv" || ct === "application/csv" || ct === "text/plain" ||
+        ct === "application/octet-stream";
+    case "tsv":
+      return ct === "text/tab-separated-values" || ct === "text/plain" ||
+        ct === "application/octet-stream";
+    case "yaml":
+    case "yml":
+      return ct === "application/yaml" || ct === "text/yaml" ||
+        ct === "application/x-yaml" || ct === "text/x-yaml" || ct === "text/plain";
+    case "toml":
+      return ct === "application/toml" || ct === "text/toml" ||
+        ct === "application/x-toml" || ct === "text/plain";
+    case "xml":
+      return ct === "text/xml" || ct === "application/xml" ||
+        (ct.endsWith("+xml") && ct !== "image/svg+xml") || ct === "text/plain" ||
+        ct === "application/octet-stream";
+    case "srt":
+      return ct === "text/plain" || ct === "application/x-subrip" ||
+        ct === "application/octet-stream";
+    case "vtt":
+      return ct === "text/vtt" || ct === "text/plain" ||
+        ct === "application/octet-stream";
     default:
       return ct !== "";
   }
@@ -303,6 +339,43 @@ async function bpRetryBodyOk(ext, res, method, ctRaw) {
       return ascii(0, 4) === "glTF";
     case "gltf":
       return ascii(0, 4) === "glTF" || first === 0x7b;
+    case "md": case "markdown": case "txt": case "csv": case "tsv":
+    case "yaml": case "yml": case "toml": case "xml": case "srt": case "vtt": {
+      // Text-family sniff (q-bunproxy-promo-0075, pi critique): a
+      // false accept is fail-silent (wrong README shown as correct),
+      // a false reject only keeps the original 404, so err strict.
+      // UTF-16 BOM text (Windows .txt) cannot be sniffed as utf-8;
+      // the CT gate already passed, accept.
+      if ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff))
+        return true;
+      if (head.includes(0)) return false;
+      const text = new TextDecoder().decode(head.subarray(i));
+      if (!text.trim()) return false;
+      const low = text.toLowerCase();
+      // HTML document / SPA shell wearing a text CT, JSON error
+      // object, and plain-text 404 sentences served with 200.
+      if (/^<(?:!doctype\s+html|html|head|body|script|style)(?=[\s>])/.test(low)) return false;
+      if (/^\{\s*"(?:errors?|message|detail|status|code)"\s*:/.test(text)) return false;
+      if (/^404[:\s]/.test(text) || /^not found\b/i.test(text)) return false;
+      if (ext === "xml") {
+        if (first !== 0x3c) return false;
+        if (low.includes("<html")) return false;
+        // Root element must not be an HTML/SVG tag (error shell).
+        const root = low.replace(/^<\?xml[\s\S]*?\?>/, "").replace(/^<!--[\s\S]*?-->/, "")
+          .replace(/^<!doctype[^>]*>/, "").trimStart();
+        return !/^<\/?(?:html|head|body|div|span|script|style|svg|p|a)(?=[\s>/])/.test(root);
+      }
+      // Tag-like start is an HTML fragment error page, not text.
+      // Markdown may open with an HTML comment (badge blocks).
+      if (/^<[a-z]/i.test(text)) return false;
+      if (/^<!/.test(text) && !(ext === "md" || ext === "markdown") ) return false;
+      if (/^<!/.test(text) && !text.startsWith("<!--")) return false;
+      if (ext === "srt" || ext === "vtt")
+        return text.includes("-->") || /^WEBVTT\b/.test(text);
+      if (ext === "csv") return text.split("\n", 5).some((l) => l.includes(","));
+      if (ext === "tsv") return text.split("\n", 5).some((l) => l.includes("\t"));
+      return true;
+    }
     default:
       return first !== 0x3c;
   }
@@ -342,6 +415,7 @@ async function bpRetryBodyOk(ext, res, method, ctRaw) {
 // (mixed-dir residual accepted). At most 2 probes per request, no
 // cross-request cache (poisoning surface, pi critique).
 const BP_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "svg"]);
+const BP_TEXT_EXTS = new Set(["md", "markdown", "txt", "csv", "tsv", "yaml", "yml", "toml", "xml", "srt", "vtt"]);
 function bpGeneratorDir(dir) {
   try {
     const u = new URL(dir);
@@ -354,10 +428,11 @@ const BP_CANARY_STRIP_KEYS = new Set(["url", "src", "target", "u", "uri",
   "source", "input", "file", "path", "ssl", "s", "sig", "signature",
   "token", "expires", "key"]);
 async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl, search) {
-  if (!BP_IMAGE_EXTS.has(ext)) return true;
+  if (!BP_IMAGE_EXTS.has(ext) && !BP_TEXT_EXTS.has(ext)) return true;
   let canary;
+  let rand = "";
   try {
-    const rand = [...crypto.getRandomValues(new Uint8Array(8))]
+    rand = [...crypto.getRandomValues(new Uint8Array(8))]
       .map((b) => b.toString(16).padStart(2, "0")).join("");
     const cu = new URL(`./bp-canary-${rand}.${ext}`, dir);
     if (search) {
@@ -383,6 +458,40 @@ async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl, search) {
         ct.startsWith("image/")) return false;
     if (!bpRetryTypeOk(ext, canary.status, ct)) return true;
     if (!await bpRetryBodyOk(ext, canary, "GET", ct)) return true;
+    if (BP_TEXT_EXTS.has(ext)) {
+      // Text catch-alls are fixed-sentence ("OK") or name-echo
+      // generators (q-bunproxy-promo-0075 pi critique): reject when
+      // the canary body head matches the candidate's, or echoes the
+      // canary token. CL/ETag identity alone misses dirs that vary
+      // validators; body-head compare is the stronger signal here.
+      const headText = async (r) => {
+        try {
+          const reader = r.clone().body.getReader();
+          const chunks = []; let total = 0;
+          while (total < 2048) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value); total += value.length;
+          }
+          try { await reader.cancel(); } catch {}
+          const buf = new Uint8Array(Math.min(total, 2048));
+          let off = 0;
+          for (const c of chunks) {
+            const take = Math.min(c.length, buf.length - off);
+            buf.set(c.subarray(0, take), off); off += take;
+            if (off >= buf.length) break;
+          }
+          return new TextDecoder().decode(buf).trim();
+        } catch { return null; }
+      };
+      const [candHead, canaryHead] = [await headText(candRes), await headText(canary)];
+      if (canaryHead && canaryHead.includes(rand)) return false;
+      const cl2 = candRes.headers.get("Content-Length");
+      const ccl2 = canary.headers.get("Content-Length");
+      if (candHead && canaryHead && candHead === canaryHead &&
+          (!cl2 || !ccl2 || cl2 === ccl2)) return false;
+      return true;
+    }
     const cl = candRes.headers.get("Content-Length");
     const ccl = canary.headers.get("Content-Length");
     const et = candRes.headers.get("ETag");
@@ -2810,7 +2919,7 @@ var index_default = {
           // real home is the bundle dir + basename. The hash guard
           // keeps a legitimate deep 404 (main.js) from probing --
           // and possibly adopting -- another site's same-named file.
-          const assetMatch = /\/([^/]+)\.(css|js|mjs|wasm|json|map|webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf)$/i.exec(tu.pathname);
+          const assetMatch = /\/([^/]+)\.(css|js|mjs|wasm|json|map|webp|png|jpe?g|gif|svg|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|glb|gltf|md|markdown|txt|csv|tsv|yaml|yml|toml|xml|srt|vtt)$/i.exec(tu.pathname);
           const rootAsset = assetMatch && (tu.pathname.lastIndexOf("/") === 0 ||
             /[-.][0-9a-f]{8,}\./i.test(tu.pathname) || /\/[0-9a-f]{16,}\./i.test(tu.pathname))
             ? assetMatch : null;
@@ -2842,22 +2951,38 @@ var index_default = {
               for (const dir of bpAllBaseDirs(req.headers.get("Cookie") || ""))
                 if (!candDirs.includes(dir)) candDirs.push(dir);
             const baseName = tu.pathname.slice(tu.pathname.lastIndexOf("/") + 1);
+            const walkExt = rootAsset[2].toLowerCase();
+            // HEAD text rescue fetches GET so body sniff + canary can
+            // judge (q-bunproxy-promo-0075); body is stripped after
+            // transform, Content-Length stays the real length.
+            const fetchMethod = req.method === "HEAD" && BP_TEXT_EXTS.has(walkExt) ? "GET" : req.method;
             let canaries = 0;
             for (const dir of candDirs.slice(0, 10)) {
               let cand;
               try { cand = new URL("./" + baseName + tu.search, dir).href; } catch { continue; }
               if (cand === targetUrl || isBlockedTarget(cand)) continue;
               const retryRes = await fetch(cand, {
-                method: req.method,
+                method: fetchMethod,
                 headers: HeaderManager.prepareRequest(req.headers, cand, req.url),
                 redirect: "manual"
               });
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
-              const ext = rootAsset[2].toLowerCase();
-              const typeOk = bpRetryTypeOk(ext, retryRes.status, ct) && await bpRetryBodyOk(ext, retryRes, req.method, ct);
-              const canaryOk = !typeOk || !BP_IMAGE_EXTS.has(ext) || canaries >= 2 ||
+              const ext = walkExt;
+              const typeOk = bpRetryTypeOk(ext, retryRes.status, ct) && await bpRetryBodyOk(ext, retryRes, fetchMethod, ct);
+              const canaryOk = !typeOk || (!BP_IMAGE_EXTS.has(ext) && !BP_TEXT_EXTS.has(ext)) || canaries >= 2 ||
                 (canaries++, await bpCanaryOk(ext, dir, retryRes, req.headers, req.url, tu.search));
-              if (typeOk && canaryOk) return ContentRewriter.transform(bpAdoptRes(ext, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+              if (typeOk && canaryOk) {
+                const adopted = bpAdoptRes(ext, retryRes, ct);
+                if (fetchMethod !== req.method) {
+                  const out = await ContentRewriter.transform(adopted, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+                  const headers = new Headers(out.headers);
+                  if (!headers.get("Content-Length") && retryRes.headers.get("Content-Length"))
+                    headers.set("Content-Length", retryRes.headers.get("Content-Length"));
+                  try { if (out.body) await out.body.cancel(); } catch {}
+                  return new Response(null, { status: out.status, headers });
+                }
+                return ContentRewriter.transform(adopted, cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+              }
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
           }
