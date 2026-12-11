@@ -139,6 +139,29 @@ const NEGATIVE = [
   // OTHER raises no NOTICE; a future RAW-* class here still does,
   // which is the re-review trigger.
   ["https://www.nytimes.com/", { curl: [], browser: [] }],
+  // q-0094 census (14 large DataDome/Akamai/PX/CF hosts screened by
+  // proxied+direct curl both UAs; the 8 answering proxied 200/302 are
+  // not controls): the 6 below refuse proxied nav on both UA axes,
+  // but the identical refusal class holds direct (PC home line curl
+  // both UAs + VM), and fresh-profile headless Chrome is stuck on
+  // the captcha/robot/blocked page direct AND proxied (2/2 each).
+  // No proxied-stuck + direct-pass differential, so registration
+  // was rejected for all 6. Conditional negative, scope =
+  // fresh-headless + curl-UA/browser-UA test conditions only: a
+  // history-bearing real browser passing direct while proxied
+  // stays stuck would void the negative and re-open review.
+  // wsj/reuters/etsy = DataDome (401/403), bloomberg/zillow =
+  // PerimeterX 403: all OTHER here, a future RAW-* still NOTICEs.
+  ["https://www.wsj.com/", { curl: [], browser: [] }],
+  ["https://www.reuters.com/", { curl: [], browser: [] }],
+  ["https://www.bloomberg.com/", { curl: [], browser: [] }],
+  ["https://www.etsy.com/", { curl: [], browser: [] }],
+  ["https://www.zillow.com/", { curl: [], browser: [] }],
+  // indeed = Cloudflare: browser-UA proxied nav draws RAW-CHALLENGE
+  // (reviewed below), curl-UA draws OTHER(403 Blocked); a curl-axis
+  // RAW-CHALLENGE would be a new fact and still NOTICEs.
+  ["https://www.indeed.com/",
+   { curl: [], browser: ["RAW-CHALLENGE"] }],
 ];
 const SANITY = ["https://example.com/"];
 // Must never come back EXPLAINED (1 round per axis).
