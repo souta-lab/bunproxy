@@ -236,6 +236,60 @@ async function bpRetryBodyOk(ext, res, method, ctRaw) {
 // transform: left as text/plain it would skip rewriteJs entirely and
 // module/worker loads (and nosniff classic scripts) would refuse it,
 // making the rescue meaningless (q-0070).
+// Canary probe for image adoption (q-bunproxy-promo-0071). Wider census
+// (78 dirs x 7 exts): the only 200 catch-alls were 11 image-generator /
+// placeholder dirs (nodejs og, opengraph.githubassets, robohash,
+// gravatar, dicebear, ui-avatars, dummyimage, chart generators) plus one
+// SPA-HTML dir the sniff already rejects; no same-ext js/css/json
+// type-matching catch-all in 78 dirs, so the probe is image-only and
+// script/style rescue keeps its existing gates untouched. A binary
+// "canary also passes -> reject" rule was rejected on pi critique:
+// mixed dirs (real files + default-image fallback) exist, so rejection
+// needs identity or generator context -- canary passes the same gates
+// AND (same Content-Length or ETag as the candidate: constant
+// placeholder) OR the dir itself is a known generator shape (/og/,
+// avatar, robohash, ...: name-generated placeholder, which identity
+// cannot catch, e.g. nodejs og). Everything else fails open: canary
+// error/timeout/429/403/3xx/type-or-body mismatch adopts the candidate,
+// and a differing-body canary in a non-generator dir adopts too
+// (mixed-dir residual accepted). At most 2 probes per request, no
+// cross-request cache (poisoning surface, pi critique).
+const BP_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "svg"]);
+function bpGeneratorDir(dir) {
+  try {
+    const u = new URL(dir);
+    return /(?:^|[/._-])(og|opengraph|avatar|avatars|dicebear|robohash|dummyimage|placehold|placeholder|gravatar|ui-avatars)(?:[/._-]|$)/i
+      .test(u.hostname + u.pathname);
+  } catch { return false; }
+}
+async function bpCanaryOk(ext, dir, candRes, reqHeaders, reqUrl) {
+  if (!BP_IMAGE_EXTS.has(ext)) return true;
+  let canary;
+  try {
+    const rand = [...crypto.getRandomValues(new Uint8Array(8))]
+      .map((b) => b.toString(16).padStart(2, "0")).join("");
+    const canaryUrl = new URL(`./bp-canary-${rand}.${ext}`, dir).href;
+    if (isBlockedTarget(canaryUrl)) return true;
+    canary = await fetch(canaryUrl, {
+      method: "GET",
+      headers: HeaderManager.prepareRequest(reqHeaders, canaryUrl, reqUrl),
+      redirect: "manual",
+      signal: AbortSignal.timeout(3000)
+    });
+  } catch { return true; }
+  try {
+    const ct = (canary.headers.get("Content-Type") || "").toLowerCase();
+    if (!bpRetryTypeOk(ext, canary.status, ct)) return true;
+    if (!await bpRetryBodyOk(ext, canary, "GET", ct)) return true;
+    const cl = candRes.headers.get("Content-Length");
+    const ccl = canary.headers.get("Content-Length");
+    const et = candRes.headers.get("ETag");
+    const cet = canary.headers.get("ETag");
+    const identical = (cl && ccl && cl === ccl && cl !== "0") || (et && cet && et === cet);
+    return !(identical || bpGeneratorDir(dir));
+  } catch { return true; }
+  finally { try { if (canary.body) await canary.body.cancel(); } catch {} }
+}
 function bpAdoptRes(ext, res, ctRaw) {
   const ct = (ctRaw || "").toLowerCase().split(";")[0].trim();
   if ((ext !== "js" && ext !== "mjs") || ct !== "text/plain") return res;
@@ -2683,6 +2737,7 @@ var index_default = {
               for (const dir of bpAllBaseDirs(req.headers.get("Cookie") || ""))
                 if (!candDirs.includes(dir)) candDirs.push(dir);
             const baseName = tu.pathname.slice(tu.pathname.lastIndexOf("/") + 1);
+            let canaries = 0;
             for (const dir of candDirs.slice(0, 10)) {
               let cand;
               try { cand = new URL("./" + baseName + tu.search, dir).href; } catch { continue; }
@@ -2695,7 +2750,9 @@ var index_default = {
               const ct = (retryRes.headers.get("Content-Type") || "").toLowerCase();
               const ext = rootAsset[2].toLowerCase();
               const typeOk = bpRetryTypeOk(ext, retryRes.status, ct) && await bpRetryBodyOk(ext, retryRes, req.method, ct);
-              if (typeOk) return ContentRewriter.transform(bpAdoptRes(ext, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
+              const canaryOk = !typeOk || !BP_IMAGE_EXTS.has(ext) || canaries >= 2 ||
+                (canaries++, await bpCanaryOk(ext, dir, retryRes, req.headers, req.url));
+              if (typeOk && canaryOk) return ContentRewriter.transform(bpAdoptRes(ext, retryRes, ct), cand, url.searchParams.get(CONFIG.PARAM_BPV), false, secDest);
               try { if (retryRes.body) await retryRes.body.cancel(); } catch {}
             }
           }
