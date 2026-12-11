@@ -1320,6 +1320,10 @@ var ContentRewriter = class {
           const val = el.getAttribute(attr);
           if (!val) return;
           if (/^(#|javascript:|data:|blob:|mailto:|tel:)/i.test(val)) return;
+          // Own boot script string-injected into headless HTML
+          // (q-bunproxy-promo-0078): proxifying it resolves against
+          // the target directory and the override never loads.
+          if (val.startsWith(CONFIG.PATH_SCRIPT + "?") || val === CONFIG.PATH_SCRIPT) return;
           el.setAttribute(attr, UrlManager.proxify(decodeEntities(val), targetUrl));
         });
         const srcset = el.getAttribute("srcset");
