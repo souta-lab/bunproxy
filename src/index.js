@@ -98,7 +98,12 @@ function bpIsChallengePath(pathname) {
 // request 403 text/plain "Access denied." while direct requests
 // answer 200 (census74/80: 61 hosts, codeberg the only exact match),
 // and opendev.org answers Worker egress with an Anubis deny page
-// (200 text/html, stable error code, no PoW; q-0076/78/79/80). The
+// (200 text/html, stable error code, no PoW; q-0076/78/79/80), and
+// sourceforge.net/stackoverflow.com answer proxied navigations with
+// a Cloudflare challenge that cannot complete through the proxy
+// while direct navigations answer 200 (q-0083 fresh-profile
+// measurement; phoronix/nytimes answered 200 proxied and stay
+// unregistered). The
 // fixed text alone has no discriminating power (auth walls, geo/legal
 // and account-state 403s use the same words), so any-host
 // generalization was rejected: registration requires the same
@@ -193,6 +198,34 @@ async function bpUpstreamDeniedPage(req, res, targetUrl) {
     if (await bpReadBodyUpTo(res, 14) !== "Access denied.") return null;
     return bpDeniedPage(tu, 403, "Codeberg refused this proxied request",
       "Through BunProxy, codeberg.org returned <strong>403 Access denied.</strong>");
+  }
+  if (tu.hostname === "sourceforge.net" ||
+      tu.hostname === "stackoverflow.com") {
+    // Cloudflare managed challenge that cannot complete through the
+    // proxy (q-0083, fresh-profile Brave: proxied navigation stuck
+    // on "Just a moment..." 35s+, challenge-platform script itself
+    // 403; direct navigation answers 200, stackoverflow after its
+    // own 403 challenge hop). phoronix/nytimes answered 200 proxied
+    // in the same run, so they are NOT registered: a passable
+    // challenge must not be replaced. downloads.sourceforge.net
+    // redirects to sourceforge.net before the challenge, so the
+    // sourceforge.net entry covers it. Require the cf-mitigated
+    // header AND the challenge-platform body marker (the
+    // "Just a moment..." title is locale/decoration-fragile and
+    // adds no discrimination on top; pi audit q-0083). Anything
+    // else passes through.
+    if ((res.status !== 403 && res.status !== 429) ||
+        !ct.startsWith("text/html")) return null;
+    if ((res.headers.get("cf-mitigated") || "").trim().toLowerCase() !== "challenge")
+      return null;
+    const body = await bpReadBodyUpTo(res, 16384);
+    if (body === null) return null;
+    if (!body.includes("/cdn-cgi/challenge-platform/")) return null;
+    return bpDeniedPage(tu, res.status,
+      tu.hostname + " refused this proxied request",
+      "Through BunProxy, " + tu.hostname + " returned a <strong>" +
+      "Cloudflare browser check</strong> (" + res.status +
+      ") that cannot complete through a proxy.");
   }
   if (tu.hostname === "opendev.org") {
     // Anubis egress deny: 200 HTML, exactly one error-code sentence
