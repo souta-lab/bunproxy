@@ -3098,6 +3098,7 @@ __name(serveRoot, "serveRoot");
 var index_default = {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
+    if (/^\/(ja|es|pt|fr|de)$/.test(url.pathname)) return Response.redirect(url.origin + url.pathname + "/" + url.search, 301);
     if (url.pathname === "/" || /^\/(ja|es|pt|fr|de)\/$/.test(url.pathname)) return serveRoot(env, url);
     if (url.pathname === "/go") return serveGo(env, url);
     if (url.pathname === "/mirrors") return serveMirrors(env, url);
