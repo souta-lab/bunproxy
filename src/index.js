@@ -8,6 +8,7 @@ var CONFIG = {
   PARAM_BPV: "bpv",
   HEADER_REQ_COOKIE: "X-Proxy-Cookie",
   HEADER_RES_COOKIE: "X-Proxy-Set-Cookie",
+  HEADER_RES_TARGET: "X-Proxy-Target-Url",
   PATH_PROXY: "/proxy",
   PATH_SCRIPT: "/s_override.js",
   // Headers to strictly remove for security/compatibility
@@ -232,6 +233,12 @@ function bpDefaultCookiePath(pathname) {
   const last = pathname.lastIndexOf("/");
   return last <= 0 ? "/" : pathname.slice(0, last);
 }
+// Redirect hops need no special casing here (q-bunproxy-promo-0082
+// discrimination): upstream fetch is redirect:"manual" and the
+// Location is proxified, so the browser follows each hop as a new
+// request whose targetUrl IS that hop's URL -- the default-path
+// base is per-hop already. Asset-walk/embed retries likewise pass
+// their candidate URL as targetUrl to transform.
 function bpBridgeSetCookies(rawCookies, targetUrl) {
   const out = [];
   let tu;
@@ -1148,6 +1155,15 @@ var HeaderManager = class {
       initCookies.push(...rawCookies);
       cleaned.set(CONFIG.HEADER_RES_COOKIE, JSON.stringify(rawCookies));
       cleaned.append("Access-Control-Expose-Headers", CONFIG.HEADER_RES_COOKIE);
+      // Effective target (q-bunproxy-promo-0082, pi audit): on a
+      // server-internal retry (asset walk/embed) the browser URL
+      // still names the original target, so the jar's default-path
+      // base would diverge from the bridge's candidate-URL base.
+      // Name the URL that actually produced these Set-Cookies.
+      if (targetUrl) {
+        cleaned.set(CONFIG.HEADER_RES_TARGET, targetUrl);
+        cleaned.append("Access-Control-Expose-Headers", CONFIG.HEADER_RES_TARGET);
+      }
       if (targetUrl) for (const c of bpBridgeSetCookies(rawCookies, targetUrl)) cleaned.append("Set-Cookie", c);
     }
     if (cacheClass) {
@@ -1443,11 +1459,30 @@ var ContentRewriter = class {
         if (eq <= 0) continue;
         const n = pair.slice(0, eq).trim(), v = pair.slice(eq + 1).trim();
         if (!n || n.startsWith("bp_") || /[;\s\u0000-\u001f\u007f]/.test(n + v)) continue;
-        const dead = /(?:^|;)\s*max-age\s*=\s*0*(?:;|$)/i.test(raw);
-        mirror.push([n, dead ? "" : v, dead]);
+        const ma = raw.match(/(?:^|;)\s*max-age\s*=\s*(-?\d+)/i);
+        const ex = raw.match(/(?:^|;)\s*expires\s*=\s*([^;]+)/i);
+        const dead = !!(ma ? Number(ma[1]) <= 0
+          : (ex && Date.parse(ex[1]) <= Date.now()));
+        // Mirror under the cookie's real Path (q-bunproxy-promo-0082):
+        // Path=/ collapsed same-name cookies on different Paths in
+        // document.cookie and made path-scoped deletion kill the
+        // root entry. Default-path is this page's target pathname.
+        const pms = [...raw.matchAll(/(?:^|;)\s*path\s*=\s*([^;]*)/gi)];
+        let cpath = pms.length ? pms[pms.length - 1][1].trim().replace(/^"(.*)"$/, "$1") : "";
+        if (!cpath.startsWith("/")) {
+          try { cpath = bpDefaultCookiePath(new URL(targetUrl).pathname); }
+          catch { cpath = "/"; }
+        }
+        if (/[;\s\u0000-\u001f\u007f]/.test(cpath)) continue;
+        // Oversized cookies the bridge cannot carry (>3800B encoded)
+        // keep the legacy Path=/ mirror so plain passthrough still
+        // reaches upstream on /proxy requests (pi audit q-0082);
+        // path separation for them stays jar-only.
+        if (encodeURIComponent(v).length + n.length > 3800) cpath = "/";
+        mirror.push([n, dead ? "" : v, dead, cpath]);
       }
       const mirrorJs = mirror.length
-        ? `<script>try{${JSON.stringify(mirror)}.forEach(function(c){document.cookie=c[0]+"="+c[1]+"; Path=/; SameSite=Lax"+(c[2]?"; Max-Age=0":"")})}catch(e){}<\/script>`
+        ? `<script>try{var M=${JSON.stringify(mirror)};M.forEach(function(c){if(c[3]!=="/"&&!M.some(function(d){return d[0]===c[0]&&d[3]==="/"}))document.cookie=c[0]+"=; Path=/; SameSite=Lax; Max-Age=0"});M.forEach(function(c){document.cookie=c[0]+"="+c[1]+"; Path="+c[3]+"; SameSite=Lax"+(c[2]?"; Max-Age=0":"")})}catch(e){}<\/script>`
         : "";
       return `<script src="${scriptSrc}"><\/script>` +
         `<script>window.__INITIAL_COOKIES__ = ${cookieData};<\/script>` + mirrorJs;
@@ -1725,6 +1760,7 @@ var CLIENT_SCRIPT = `
         PARAM: "${CONFIG.PARAM_TARGET}",
         COOKIE_KEY_REQ: "${CONFIG.HEADER_REQ_COOKIE}",
         COOKIE_KEY_RES: "${CONFIG.HEADER_RES_COOKIE}",
+        TARGET_KEY_RES: "${CONFIG.HEADER_RES_TARGET}",
         PROXY_PATH: "${CONFIG.PATH_PROXY}",
         BPV: "${rewriteVersion()}"
     };
@@ -1918,38 +1954,107 @@ var CLIENT_SCRIPT = `
     }
 
     // --- Cookie Jar ---
+    // Path-aware jar (q-bunproxy-promo-0082): entries are keyed
+    // name+SEP+cookiePath so same-name cookies on different Paths
+    // no longer collapse on the fetch/XHR route (the bridge was
+    // fixed in q-0081; the jar still mixed them). Legacy name-only
+    // entries read as Path=/ and imported once from the legacy
+    // storage key (cj_<origin> -> cj2_<origin>, so a stale tab
+    // running the old script never sees SEP keys as cookie names).
+    // Ingest computes the RFC 6265 default-path from
+    // the pathname of the request that produced the Set-Cookie
+    // (for fetch/XHR the final redirect hop -- intermediate hops
+    // only the bridge sees); toHeader sends only path-matching
+    // entries, longest Path wins, mirroring browser send order.
     const CookieJar = {
-        key: () => "cj_" + (currentTarget ? new URL(currentTarget).origin : "default"),
+        SEP: String.fromCharCode(1),
+        key: () => "cj2_" + (currentTarget ? new URL(currentTarget).origin : "default"),
+        legacyKey: () => "cj_" + (currentTarget ? new URL(currentTarget).origin : "default"),
         get: () => {
-            try { return JSON.parse(localStorage.getItem(CookieJar.key()) || "{}"); } catch { return {}; }
+            let raw = null;
+            try { raw = localStorage.getItem(CookieJar.key()); } catch { return {}; }
+            if (raw !== null) {
+                try { return JSON.parse(raw || "{}"); } catch { return {}; }
+            }
+            // One-time legacy import: name-only entries as Path=/.
+            const map = {};
+            try {
+                const legacy = JSON.parse(localStorage.getItem(CookieJar.legacyKey()) || "{}");
+                for (const k in legacy)
+                    map[encodeURIComponent(k) + CookieJar.SEP + "/"] = legacy[k];
+            } catch(e) {}
+            try { CookieJar.set(map); } catch(e) {}
+            return map;
         },
         set: (map) => localStorage.setItem(CookieJar.key(), JSON.stringify(map)),
-        ingest: (list) => {
+        cookiePath: (c, reqPath) => {
+            const semi = c.indexOf(";");
+            const attrs = semi >= 0 ? c.slice(semi + 1) : "";
+            const pms = [...attrs.matchAll(/(?:^|;)\\s*path\\s*=\\s*([^;]*)/gi)];
+            let p = pms.length ? pms[pms.length - 1][1].trim().replace(/^"(.*)"$/, "$1") : "";
+            if (p.charAt(0) !== "/") {
+                const rp = reqPath || "/";
+                const last = rp.lastIndexOf("/");
+                p = last <= 0 ? "/" : rp.slice(0, last);
+            }
+            return p;
+        },
+        ingest: (list, reqPath) => {
             if (!Array.isArray(list)) return;
             const map = CookieJar.get();
             list.forEach(c => {
                 const [pair] = c.split(";");
                 const [k, ...v] = pair.split("=");
-                if (!k) return;
-                const key = k.trim();
-                // Deletion cookies must delete (q-bunproxy-promo-0078):
-                // ingest used to store name= and resurrect it on
-                // fetch/XHR after logout/expiry.
-                if (/(?:^|;)\s*max-age\s*=\s*0*(?:;|$)/i.test(c) ||
-                    (/(?:^|;)\s*expires\s*=\s*([^;]+)/i.test(c) &&
-                     Date.parse(c.match(/(?:^|;)\s*expires\s*=\s*([^;]+)/i)[1]) <= Date.now()))
+                if (!k || !k.trim()) return;
+                const key = encodeURIComponent(k.trim()) + CookieJar.SEP + CookieJar.cookiePath(c, reqPath);
+                // Deletion cookies must delete (q-bunproxy-promo-0078),
+                // and only their own (name, Path) entry (q-0082).
+                const semi = c.indexOf(";");
+                const attrs = semi >= 0 ? c.slice(semi + 1) : "";
+                const ma = attrs.match(/(?:^|;)\\s*max-age\\s*=\\s*(-?\\d+)/i);
+                const ex = attrs.match(/(?:^|;)\\s*expires\\s*=\\s*([^;]+)/i);
+                if (ma ? Number(ma[1]) <= 0 : (ex && Date.parse(ex[1]) <= Date.now()))
                     delete map[key];
                 else map[key] = v.join("=").trim();
             });
             CookieJar.set(map);
         },
-        toHeader: () => {
+        toHeader: (reqPath) => {
+            const rp = reqPath || "/";
             const map = CookieJar.get();
-            return Object.entries(map).map(([k,v]) => k + "=" + v).join("; ");
+            const best = {};
+            for (const k in map) {
+                const i = k.indexOf(CookieJar.SEP);
+                let name = k.slice(0, i);
+                try { name = decodeURIComponent(name); } catch(e) {}
+                const cp = k.slice(i + 1);
+                const match = cp === rp ||
+                    (rp.indexOf(cp) === 0 && (cp.charAt(cp.length - 1) === "/" || rp.charAt(cp.length) === "/"));
+                if (!match) continue;
+                if (!best[name] || cp.length > best[name].len)
+                    best[name] = { len: cp.length, value: map[k] };
+            }
+            return Object.entries(best)
+                .sort((a, b) => b[1].len - a[1].len)
+                .map(([k, e]) => k + "=" + e.value).join("; ");
+        },
+        // Pathname of the upstream target behind a proxy URL (or of
+        // a direct cross-origin URL); falls back to the page target.
+        targetPath: (proxyUrl) => {
+            try {
+                if (proxyUrl) {
+                    const u = new URL(proxyUrl, window.location.href);
+                    const t = u.searchParams.get(CFG.PARAM);
+                    if (t) return new URL(t).pathname;
+                    if (u.origin !== window.location.origin) return u.pathname;
+                }
+            } catch(e) {}
+            try { return currentTarget ? new URL(currentTarget).pathname : "/"; }
+            catch(e) { return "/"; }
         }
     };
     // Initial Ingest
-    if (window.__INITIAL_COOKIES__) CookieJar.ingest(window.__INITIAL_COOKIES__);
+    if (window.__INITIAL_COOKIES__) CookieJar.ingest(window.__INITIAL_COOKIES__, CookieJar.targetPath(null));
 
     // --- URL Rewriter ---
     // Client-side asset-dir memory: the server bp_base cookie is not
@@ -2144,7 +2249,7 @@ var CLIENT_SCRIPT = `
         let url = input instanceof Request ? input.url : input;
         url = proxify(url);
         const headers = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
-        const cookies = CookieJar.toHeader();
+        const cookies = CookieJar.toHeader(CookieJar.targetPath(url));
         if (cookies) headers.set(CFG.COOKIE_KEY_REQ, cookies);
         let reqInput = url;
         let newInit = { ...init, headers };
@@ -2199,7 +2304,8 @@ var CLIENT_SCRIPT = `
         
         // Response Cookies
         const setCookies = res.headers.get(CFG.COOKIE_KEY_RES);
-        if (setCookies) CookieJar.ingest(JSON.parse(setCookies));
+        if (setCookies) CookieJar.ingest(JSON.parse(setCookies),
+            CookieJar.targetPath(res.headers.get(CFG.TARGET_KEY_RES) || res.url || url));
         
         return res;
     };
@@ -2207,19 +2313,22 @@ var CLIENT_SCRIPT = `
     // 2. XHR
     const origXhrOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url, ...args) {
-        return origXhrOpen.call(this, method, proxify(url), ...args);
+        this.__bpProxyUrl = proxify(url);
+        return origXhrOpen.call(this, method, this.__bpProxyUrl, ...args);
     };
     const origXhrSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function(body) {
-        const cookies = CookieJar.toHeader();
+        const cookies = CookieJar.toHeader(CookieJar.targetPath(this.__bpProxyUrl));
         if (cookies) this.setRequestHeader(CFG.COOKIE_KEY_REQ, cookies);
         
+        if (!this.__bpJarListener) { this.__bpJarListener = true;
         this.addEventListener("readystatechange", () => {
             if (this.readyState === 4) {
                 const h = this.getResponseHeader(CFG.COOKIE_KEY_RES);
-                if (h) CookieJar.ingest(JSON.parse(h));
+                if (h) CookieJar.ingest(JSON.parse(h),
+                    CookieJar.targetPath(this.getResponseHeader(CFG.TARGET_KEY_RES) || this.responseURL || this.__bpProxyUrl));
             }
-        });
+        }); }
         return origXhrSend.call(this, body);
     };
 
