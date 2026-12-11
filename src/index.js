@@ -2117,7 +2117,17 @@ var CLIENT_SCRIPT = `
                     sessionStorage.getItem("bp_root_boot") === "1" &&
                     !sessionStorage.getItem("bp_root_reloaded")) {
                     sessionStorage.setItem("bp_root_reloaded", "1");
-                    location.reload();
+                    // Deferred: bpSetTarget runs inside bpHistUrl,
+                    // BEFORE the wrapper applies the push/replace, so
+                    // an immediate reload would reload the still-"/"
+                    // visible URL -- and bpRootMark above has just
+                    // cleared bp_root, so the server would serve the
+                    // landing page (measured q-0108 first deploy).
+                    // After the wrapper returns, the visible URL is
+                    // the locale path and bpPageCookie has planted
+                    // bp_p_, so the reload re-boots via Document
+                    // recovery at that path.
+                    setTimeout(function() { try { location.reload(); } catch(e) {} }, 50);
                 }
             } catch(e) {}
         };
