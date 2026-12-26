@@ -16,8 +16,8 @@ BunProxy never injects advertising into pages it proxies. Reasons:
 
 ## Where ads may live
 
-1. **Landing page slot** — below the URL form.
-2. **Optional pre-proxy interstitial** (`/go`) — shown only when the
+1. **Landing page slot**: below the URL form.
+2. **Optional pre-proxy interstitial** (`/go`), shown only when the
    operator enables it, max 5 seconds, always skippable via
    "Continue now", `noindex`. Off by default.
 

@@ -2,7 +2,7 @@
 
 BunProxy is a free web proxy that runs on Cloudflare Workers. Anyone can
 run a mirror on their own domain. More mirrors mean that when one address
-is blocked on a school or work network, users can switch to another —
+is blocked on a school or work network, users can switch to another -
 the same model as Invidious or SearXNG instance lists.
 
 Registered mirrors are listed on the
@@ -40,7 +40,7 @@ or in the dashboard under Settings → Variables:
 | `MIRROR_NAME` | Display name of your mirror | `Alice's mirror` |
 | `MIRROR_OWNER` | Who operates it | `alice` |
 | `MIRROR_CONTACT` | Abuse contact shown in the footer | `abuse@example.com` |
-| `MIRROR_TITLE` | Landing-page title override (fingerprint dispersion) | `Alice Proxy — free web proxy` |
+| `MIRROR_TITLE` | Landing-page title override (fingerprint dispersion) | `Alice Proxy, free web proxy` |
 | `MIRROR_TAGLINE` | Landing-page tagline override | your own one-liner |
 | `MIRROR_ACCENT` | Accent colour `#rrggbb` (default: derived from your hostname) | `#2563eb` |
 | `OFFICIAL_URL` | Official site the canonical points to. Leave the default unless you fork the whole project. | `https://bunproxy.s0u7a.f5.si` |
@@ -51,7 +51,7 @@ landing page, so users and site owners know who runs it.
 ## Mirror rules (required by the license)
 
 Running a public mirror is licensed under the BunProxy License (see
-`LICENSE`). The rules below are license conditions, not requests —
+`LICENSE`). The rules below are license conditions, not requests -
 breaching any of them terminates your permission to use the software:
 
 - **Footer link to the official site and copyright attribution are
@@ -74,7 +74,7 @@ instead of scattered copies. They cost you nothing:
 - **Canonical to the official landing page.** Every mirror's landing
   page declares `<link rel="canonical">` to the official site, so search
   engines consolidate ranking on one page instead of splitting it across
-  duplicates — and your mirror still gets listed and linked from there.
+  duplicates, and your mirror still gets listed and linked from there.
 - **Proxied pages are `noindex`.** Responses through the proxy carry
   `X-Robots-Tag: noindex, nofollow`, and `robots.txt` disallows `/proxy`.
   Proxied copies of other sites should never enter a search index under
@@ -109,13 +109,13 @@ delisted.
 
 ## Not getting blocklisted all at once
 
-A public mirror list helps users and search engines — and it is also
+A public mirror list helps users and search engines, and it is also
 exactly the list a filter vendor needs to category-register every
 address in one pass. So distribution is split into tiers:
 
-- **Official** — the main address. Always public; it is the SEO and
+- **Official**: the main address. Always public; it is the SEO and
   canonical anchor.
-- **Listed pool** — registered community/official mirrors in
+- **Listed pool**: registered community/official mirrors in
   `mirrors.json`. Public surfaces (`/mirrors`, `/mirrors.json`, the
   landing-page mirror box) never show the whole pool: they show the
   official address plus a **rotating subset of 3**, reselected daily
@@ -123,7 +123,7 @@ address in one pass. So distribution is split into tiers:
   addresses). The `/mirrors` page itself stays indexable with stable
   copy, so it still works as the search landing page for "bunproxy
   mirror" queries; only the address list rotates.
-- **Reserve** — deployed, health-checked mirrors that are **never
+- **Reserve**: deployed, health-checked mirrors that are **never
   published**: not in this repo, not in `mirrors.json`, not served by
   any endpoint. They live only in `mirrors.private.json` (gitignored;
   see `mirrors.private.example.json`). When a listed mirror dies,
@@ -132,12 +132,12 @@ address in one pass. So distribution is split into tiers:
   then commit and deploy. Keep at least as many reserves as listed
   mirrors you cannot afford to lose, and refill the reserve after
   every promotion. Note: an address that was ever published is
-  burned as a reserve — reserves must be fresh, unlisted domains.
+  burned as a reserve, reserves must be fresh, unlisted domains.
 
 Honest limits: rotation slows down harvesting, it does not stop a
 patient vendor who scrapes daily or follows the mandatory footer
-link/canonical graph. The real defence is depth — many mirrors,
-many owners, many domains — plus reserves that have never been
+link/canonical graph. The real defence is depth, many mirrors,
+many owners, many domains, plus reserves that have never been
 seen. Rotation and reserves buy time; they are not invisibility.
 
 ### Domain diversity
@@ -157,7 +157,7 @@ hostname. Operators can further set `MIRROR_NAME`, `MIRROR_TITLE`,
 `MIRROR_TAGLINE` and `MIRROR_ACCENT`. What must stay identical is
 only the license/SEO anchor: the canonical to the official landing
 page and the mandatory footer link + attribution. Everything
-cosmetic — title, tagline, colours, favicon, name — should disperse.
+cosmetic, title, tagline, colours, favicon, name, should disperse.
 
 
 ## Badge
