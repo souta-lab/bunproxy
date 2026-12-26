@@ -1,11 +1,11 @@
-# 🌐 BunProxy — Free Web Proxy
+# 🌐 BunProxy: Free Web Proxy
 
 **BunProxy is a free web proxy that unblocks websites blocked at school or
-work — no sign-up, no install, works on Chromebooks and school PCs.**
+work: no sign-up, no install, works on Chromebooks and school PCs.**
 It runs entirely on Cloudflare Workers at the edge, in a single file.
 
 - 🚀 **Use it now:** https://bunproxy.s0u7a.f5.si/ (mirrors: https://bunproxy.s0u7a.f5.si/mirrors)
-- 🪞 **Run your own mirror** on your domain in one deploy — [docs/MIRROR.md](docs/MIRROR.md)
+- 🪞 **Run your own mirror** on your domain in one deploy: [docs/MIRROR.md](docs/MIRROR.md)
 - 🌍 Landing page in English, 日本語, Español, Português, Français, Deutsch
 - 📣 Advertising design (never inside proxied pages): [docs/ADS.md](docs/ADS.md)
 
@@ -21,10 +21,10 @@ Cloudflare Workers 上で動く Web プロキシ。本命は `bunproxy.s0u7a.f5.
 
 ## ✨ 仕組み
 
-- 🎯 **多段のターゲット解決** — `__proxy_target__` パラメータ → 旧 `targetUrl` パラメータ → `/proxy/<encoded>` パス → Referer からの復旧、の順に接続先を決定する
-- 🍪 **Cookie 中継** — `X-Proxy-Cookie` / `X-Proxy-Set-Cookie` ヘッダで、プロキシ越しにターゲットサイトの Cookie を保持する
-- 🧹 **ヘッダ整形** — CSP・HSTS・Clear-Site-Data 等の応答ヘッダと `integrity` / `crossorigin` 属性を取り除き、書き換え後のコンテンツが壊れないようにする。Cloudflare 由来のリクエストヘッダも転送前に除去
-- 📜 **クライアント補助** — `/s_override.js` でブラウザ側の URL 書き換えを補助し、フォーム送信などでパラメータが衝突するケース（Bing 等）にも Referer 復旧で対応する
+- 🎯 **多段のターゲット解決**: `__proxy_target__` パラメータ → 旧 `targetUrl` パラメータ → `/proxy/<encoded>` パス → Referer からの復旧、の順に接続先を決定する
+- 🍪 **Cookie 中継**: `X-Proxy-Cookie` / `X-Proxy-Set-Cookie` ヘッダで、プロキシ越しにターゲットサイトの Cookie を保持する
+- 🧹 **ヘッダ整形**: CSP・HSTS・Clear-Site-Data 等の応答ヘッダと `integrity` / `crossorigin` 属性を取り除き、書き換え後のコンテンツが壊れないようにする。Cloudflare 由来のリクエストヘッダも転送前に除去
+- 📜 **クライアント補助**: `/s_override.js` でブラウザ側の URL 書き換えを補助し、フォーム送信などでパラメータが衝突するケース（Bing 等）にも Referer 復旧で対応する
 
 ## 🚀 デプロイ
 
@@ -37,7 +37,7 @@ After deploying, notify IndexNow (Bing/Yandex/Seznam/Naver) about the official p
 node scripts/indexnow-submit.mjs
 ```
 
-Or do both in one step: `node scripts/deploy.mjs`. Only the official sitemap URLs are ever submitted — proxied paths and unpublished reserve mirrors are never included.
+Or do both in one step: `node scripts/deploy.mjs`. Only the official sitemap URLs are ever submitted; proxied paths and unpublished reserve mirrors are never included.
 ```
 
 | 項目 | 値 |
@@ -67,7 +67,7 @@ BunProxy License（[LICENSE](LICENSE)、自作ライセンス）。
 公式を名乗ることも禁止です。ミラー規約の詳細は
 [docs/MIRROR.md](docs/MIRROR.md)。
 
-Free to use, modify, and sell — but public mirrors must keep the footer
+Free to use, modify, and sell, but public mirrors must keep the footer
 link to the official site and the copyright attribution, point their
 canonical at the official landing page, keep proxied pages noindex, and
 never inject ads into proxied pages. Those are conditions of the
